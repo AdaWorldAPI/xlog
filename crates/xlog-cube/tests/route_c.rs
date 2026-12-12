@@ -478,6 +478,25 @@ fn a_seed_from_another_demand_is_refused() {
     assert_eq!(rows(&ex, "reach"), set(&[[1, 2], [1, 3]]));
 }
 
+/// FAILS IF: host pairs for a binary magic relation are accepted when they
+/// are not the plan's pairs.
+#[test]
+fn a_pair_seed_from_another_demand_is_refused() {
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (4, 5)];
+    let (plan, mut ex) = compiled_with_edges(MAGIC_BB, e);
+    ex.put_relation("__xlog_magic_reach_bb", &[(1, 3), (4, 5)]);
+    assert_eq!(
+        ex.execute_plan(&plan).err(),
+        Some(xlog_cube::PlanRefusal::MagicSeedConflict(
+            "__xlog_magic_reach_bb".to_string()
+        ))
+    );
+    // Silence twin: the plan's own pairs, in another order, run.
+    let (plan, mut ex) = compiled_with_edges(MAGIC_BB, e);
+    ex.put_relation("__xlog_magic_reach_bb", &[(1, 7), (4, 5), (1, 3)]);
+    ex.execute_plan(&plan).expect("the same pairs run");
+}
+
 /// FAILS IF: a seed value the cube cannot hold is dropped instead of refused.
 #[test]
 fn a_seed_the_cube_cannot_hold_is_refused() {

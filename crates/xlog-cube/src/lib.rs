@@ -585,13 +585,7 @@ impl CubeExecutor {
         Ok(match &self.demand {
             Demand::All => None,
             Demand::Named(d) => Some(d.clone()),
-            // A magic plan demands its adorned predicates as well: the queries
-            // reach them through a binding (`reach/bf` demands `reach`).
-            Demand::Queries => {
-                let mut d = queries();
-                d.extend(plan.magic.relations.iter().map(|r| r.target.clone()));
-                Some(d).filter(|h| !h.is_empty())
-            }
+            Demand::Queries => Some(queries()).filter(|h| !h.is_empty()),
             Demand::Magic { adorned, generated } => {
                 let heads: BTreeSet<&str> = plan
                     .rules_by_scc
