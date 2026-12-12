@@ -613,6 +613,34 @@ impl Executor {
         &self.store
     }
 
+    /// Loads the magic-set seeds `plan` carries (`ExecutionPlan::magic`).
+    ///
+    /// The seeds are the demands of the program's queries; no host fact
+    /// supplies them. A seed is put when the store has no rows under its
+    /// name (absent, or the empty buffer a caller puts for every schema
+    /// relation). Rows already there are left alone, so a repeated run
+    /// keeps the rows its rules derived into the same relation.
+    fn put_magic_seeds(&mut self, plan: &ExecutionPlan) -> Result<()> {
+        for seed in &plan.magic.seeds {
+            if self
+                .store
+                .get(&seed.relation)
+                .is_some_and(|buffer| !buffer.is_empty())
+            {
+                continue;
+            }
+            let (schema, columns) = plan.magic.encode_seed(seed)?;
+            let buffer = if seed.rows.is_empty() {
+                self.provider.create_empty_buffer(schema)?
+            } else {
+                let slices: Vec<&[u8]> = columns.iter().map(Vec::as_slice).collect();
+                self.provider.create_buffer_from_slices(&slices, schema)?
+            };
+            self.store.put(&seed.relation, buffer);
+        }
+        Ok(())
+    }
+
     /// Get a mutable reference to the relation store
     pub fn store_mut(&mut self) -> &mut RelationStore {
         &mut self.store
@@ -1673,6 +1701,8 @@ impl Executor {
             engaged: gate,
             previous: prev_gate,
         };
+
+        self.put_magic_seeds(plan)?;
 
         // Execute strata in order
         for (idx, stratum) in plan.strata.iter().enumerate() {
@@ -3537,6 +3567,7 @@ mod tests {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: std::collections::HashMap::new(),
+            magic: Default::default(),
         };
 
         let result = executor.execute_plan(&plan);
@@ -3606,6 +3637,7 @@ mod tests {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: std::collections::HashMap::new(),
+            magic: Default::default(),
         };
 
         executor.execute_plan(&plan).expect("initial execute_plan");
@@ -3705,6 +3737,7 @@ mod tests {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: std::collections::HashMap::new(),
+            magic: Default::default(),
         };
 
         executor.execute_plan(&plan).expect("initial execute_plan");
@@ -4103,6 +4136,7 @@ mod tests {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: std::collections::HashMap::new(),
+            magic: Default::default(),
         }
     }
 

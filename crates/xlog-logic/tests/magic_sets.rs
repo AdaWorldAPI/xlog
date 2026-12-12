@@ -296,3 +296,159 @@ fn match_atom_i64(
     }
     Some(out)
 }
+
+const MAGIC_REACH: &str = r#"
+    #pragma magic_sets = on
+    pred edge(u32, u32).
+    pred reach(u32, u32).
+    reach(X, Y) :- edge(X, Y).
+    reach(X, Z) :- reach(X, Y), edge(Y, Z).
+    ?- reach(1, Y).
+    ?- reach(4, Y).
+"#;
+
+/// FAILS IF: a compiled magic plan is not self-contained (EXO-462). The
+/// plan must name each generated relation with the predicate and adornment
+/// it guards, and carry the seed rows typed by the relation's schema, so no
+/// runtime needs the rewrite's report or the `__xlog_magic_` name.
+#[test]
+fn a_compiled_magic_plan_carries_its_relations_and_seeds() {
+    let plan = Compiler::new().compile(MAGIC_REACH).expect("compile");
+    assert_eq!(
+        plan.magic.relations,
+        vec![xlog_ir::MagicRelation {
+            name: "__xlog_magic_reach_bf".to_string(),
+            target: "reach".to_string(),
+            adornment: vec![true, false],
+            columns: vec![xlog_core::ScalarType::U32],
+        }]
+    );
+    assert_eq!(plan.magic.relations[0].arity(), 1);
+    let seed = plan
+        .magic
+        .seed("__xlog_magic_reach_bf")
+        .expect("the seed rows");
+    let got: BTreeSet<String> = seed.rows.iter().map(|r| format!("{r:?}")).collect();
+    let want: BTreeSet<String> = [
+        vec![xlog_ir::ConstValue::U32(1)],
+        vec![xlog_ir::ConstValue::U32(4)],
+    ]
+    .iter()
+    .map(|r| format!("{r:?}"))
+    .collect();
+    assert_eq!(got, want);
+    // Every seed belongs to a named relation.
+    assert!(plan
+        .magic
+        .seeds
+        .iter()
+        .all(|s| plan.magic.relation(&s.relation).is_some()));
+}
+
+/// FAILS IF: a program that is not rewritten gets magic metadata: with the
+/// pragma off, or declined, the plan's demand is empty.
+#[test]
+fn a_plan_that_was_not_rewritten_carries_no_magic() {
+    let off = MAGIC_REACH.replace("magic_sets = on", "magic_sets = off");
+    let plan = Compiler::new().compile(&off).expect("compile");
+    assert!(plan.magic.is_empty());
+    assert!(plan.magic.seeds.is_empty());
+    // `auto` with no bound recursive query declines.
+    let declined = r#"
+        #pragma magic_sets = auto
+        pred edge(u32, u32). pred reach(u32, u32).
+        reach(X, Y) :- edge(X, Y).
+        reach(X, Z) :- reach(X, Y), edge(Y, Z).
+        ?- reach(X, Y).
+    "#;
+    let plan = Compiler::new().compile(declined).expect("compile");
+    assert!(plan.magic.is_empty());
+}
+
+/// FAILS IF: an authored predicate with the reserved prefix is mistaken for
+/// a generated relation. The parser refuses identifiers starting with `__`,
+/// so such a program can only be built through the AST. With magic sets
+/// enabled (`auto` or `on`) it is refused, before any decline could leave
+/// it in the program for the plan to read as a seed; with them off the plan
+/// names no magic relation.
+#[test]
+fn an_authored_magic_prefix_is_refused() {
+    let src = r#"
+        #pragma magic_sets = auto
+        pred edge(u32, u32). pred reach(u32, u32).
+        reach(X, Y) :- edge(X, Y).
+        reach(X, Z) :- reach(X, Y), edge(Y, Z).
+        ?- reach(1, Y).
+    "#;
+    let authored = |src: &str| {
+        let mut program = parse_program(src).expect("parse");
+        program.rules.push(xlog_logic::Rule {
+            head: Atom {
+                predicate: "__xlog_magic_reach_bf".to_string(),
+                terms: vec![Term::Integer(7)],
+            },
+            body: vec![],
+        });
+        program
+    };
+    // Control: without the authored fact the rewrite applies.
+    let applied = rewrite_magic_sets(&parse_program(src).expect("parse")).expect("rewrite");
+    assert_eq!(applied.report.status, MagicSetStatus::Applied);
+
+    for mode in ["auto", "on"] {
+        let program = authored(&src.replace("magic_sets = auto", &format!("magic_sets = {mode}")));
+        let err = rewrite_magic_sets(&program).expect_err(mode);
+        assert!(format!("{err}").contains("__xlog_magic_"), "{mode}: {err}");
+        assert!(Compiler::new().compile_program(&program).is_err(), "{mode}");
+    }
+    let off = authored(&src.replace("magic_sets = auto", "magic_sets = off"));
+    let plan = Compiler::new().compile_program(&off).expect("compile");
+    assert!(plan.magic.is_empty(), "{:?}", plan.magic);
+}
+
+/// FAILS IF: the allocation-owned compile path drops or changes the magic
+/// demand: both paths must produce the same `magic` field.
+#[test]
+fn the_owned_compile_path_carries_the_same_magic() {
+    let mut program = parse_program(MAGIC_REACH).expect("parse");
+    program
+        .prepare_authored_constraint_identity_at_root()
+        .expect("prepare");
+    let plain = Compiler::new()
+        .compile_prepared_program(&program)
+        .expect("compile");
+    let mut reserve = |_bytes: u64| -> xlog_core::Result<std::sync::Arc<dyn Send + Sync>> {
+        Ok(std::sync::Arc::new(()))
+    };
+    let mut scope = xlog_core::CompilationAllocationScope::new(&mut reserve);
+    let owned = Compiler::new()
+        .compile_prepared_program_with_allocation_owner(&program, &mut scope)
+        .expect("owned compile");
+    assert!(!plain.magic.is_empty());
+    assert_eq!(owned.magic, plain.magic);
+}
+
+/// FAILS IF: a runtime loading the plan's seed would hold different bytes
+/// than it holds for the same rows written as facts. `encode_seed` must
+/// match the fact encoding column for column.
+#[test]
+fn a_seed_encodes_as_its_facts_encode() {
+    let plan = Compiler::new().compile(MAGIC_REACH).expect("compile");
+    let seed = plan
+        .magic
+        .seed("__xlog_magic_reach_bf")
+        .expect("the seed rows");
+    let (schema, columns) = plan.magic.encode_seed(seed).expect("encode");
+    assert_eq!(schema.arity(), 1);
+    let one = [Term::Integer(1)];
+    let four = [Term::Integer(4)];
+    let rows: Vec<&[Term]> = vec![&one, &four];
+    let (facts, n) = xlog_logic::ground_term_encoding::encode_fact_columns(
+        &rows,
+        &[xlog_core::ScalarType::U32],
+        false,
+    )
+    .expect("facts");
+    assert_eq!(n, 2);
+    assert_eq!(columns, facts);
+}

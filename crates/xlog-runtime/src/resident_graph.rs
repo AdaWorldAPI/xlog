@@ -2013,6 +2013,7 @@ mod tests {
             generated_query_rules: vec![],
             est_memory_peak: 4_096,
             rel_arities,
+            magic: Default::default(),
         }
     }
 
@@ -2421,6 +2422,7 @@ mod tests {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: HashMap::from([(RelId(1), 18)]),
+            magic: Default::default(),
         };
         let catalog = ResidentGraphSchemaCatalog::from_named_schemas([(
             "wide".to_owned(),
@@ -2465,6 +2467,7 @@ mod tests {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: HashMap::from([(RelId(1), 17)]),
+            magic: Default::default(),
         };
         let catalog = ResidentGraphSchemaCatalog::from_named_schemas([(
             "wide".to_owned(),

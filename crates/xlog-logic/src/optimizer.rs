@@ -3036,6 +3036,7 @@ mod helper_split_pass_tests {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: std::collections::HashMap::new(),
+            magic: Default::default(),
         }
     }
 
