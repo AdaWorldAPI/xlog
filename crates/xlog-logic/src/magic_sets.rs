@@ -412,6 +412,27 @@ fn rewrite_enabled_with_owner(
     let mode = program.value.directives.magic_sets;
     let mode = mode.expect("checked above");
 
+    // The plan recognises a generated relation by this prefix, so an
+    // authored one would be read as a seed. The parser refuses the name;
+    // a program built through the AST is refused here, in every enabled
+    // mode, before any decline can leave it in the program.
+    if program
+        .value
+        .rules
+        .iter()
+        .any(|rule| rule.head.predicate.starts_with(MAGIC_PREFIX))
+    {
+        let reason = "the program defines a predicate with the reserved __xlog_magic_ prefix";
+        allocations.vector::<String>(1)?;
+        allocations.acquire(reason.len() as u64)?;
+        return decline_or_error(
+            program,
+            MagicSetsMode::On,
+            vec![reason.to_string()],
+            allocations,
+        );
+    }
+
     let recursive = recursive_predicates(&program.value, allocations)?;
     let QuerySeeds { seeds, demanded } =
         collect_query_seeds(&program.value, &recursive, allocations)?;
@@ -1332,8 +1353,33 @@ fn retained_magic_atom(
     })
 }
 
+/// Name prefix of every relation the rewrite generates.
+pub(crate) const MAGIC_PREFIX: &str = "__xlog_magic_";
+
 fn magic_predicate(pred: &str, pattern: &[bool]) -> String {
-    format!("__xlog_magic_{}_{}", pred, AdornmentText(pattern))
+    format!("{MAGIC_PREFIX}{}_{}", pred, AdornmentText(pattern))
+}
+
+/// The target predicate and adornment of a generated magic relation: the
+/// inverse of [`magic_predicate`]. `None` for any other name.
+///
+/// The rewrite refuses a program that already uses [`MAGIC_PREFIX`], so when
+/// magic sets are enabled every name this accepts is one the rewrite minted.
+pub(crate) fn parse_magic_predicate(name: &str) -> Option<(&str, Vec<bool>)> {
+    let rest = name.strip_prefix(MAGIC_PREFIX)?;
+    let (target, adornment) = rest.rsplit_once('_')?;
+    if target.is_empty() || adornment.is_empty() {
+        return None;
+    }
+    let pattern = adornment
+        .chars()
+        .map(|c| match c {
+            'b' => Some(true),
+            'f' => Some(false),
+            _ => None,
+        })
+        .collect::<Option<Vec<bool>>>()?;
+    Some((target, pattern))
 }
 
 fn adornment_key(pattern: &[bool]) -> String {

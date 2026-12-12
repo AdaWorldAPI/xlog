@@ -235,12 +235,16 @@ pub enum PlanRefusal {
     /// [`CubeExecutor::demand_magic`] named a predicate that is not a head of
     /// the plan: the magic-set report describes another program.
     DemandMismatch(String),
-    /// The plan reads a magic-set seed (`__xlog_magic_*`) nobody supplied.
-    /// The seed is a fact of the rewritten program, which the execution plan
-    /// does not carry; running without it would answer from an empty seed.
-    /// Supply it with [`CubeExecutor::demand_magic_rewrite`] or
-    /// [`CubeExecutor::put_set`].
+    /// The plan names a magic relation (`ExecutionPlan::magic`) that has no
+    /// seed, no host rows and no rule deriving it. Running would answer from
+    /// an empty demand, which is not the same as a seed established empty.
     MagicSeedMissing(String),
+    /// The host supplied rows for a magic relation that differ from the seed
+    /// the plan carries: they are the demand of another query or program.
+    MagicSeedConflict(String),
+    /// A seed the plan carries cannot be held by the cube: a value that is
+    /// not a `u32` id, or more than two bound arguments.
+    MagicSeedUnrepresentable(String),
 }
 
 /// The executor. See the module docs.
@@ -441,12 +445,14 @@ impl CubeExecutor {
     }
 
     /// [`Self::demand_magic`] with the rewrite's report, and its seeds put
-    /// as sets (one bound argument) or relations (two): every body-less rule of the rewritten program whose head is a
-    /// generated magic predicate (`__xlog_magic_reach_bf(1).`). The
-    /// execution plan does not carry these facts, so without them the
-    /// magic-guarded rules would read an empty seed. A seed term that is not
-    /// a `u32` id is not put; the plan then refuses with
-    /// [`PlanRefusal::MagicSeedMissing`].
+    /// as sets (one bound argument) or relations (two): every body-less rule
+    /// of the rewritten program whose head is a generated magic predicate
+    /// (`__xlog_magic_reach_bf(1).`).
+    ///
+    /// Not needed for a compiled plan: the plan carries the same seeds in
+    /// `ExecutionPlan::magic`, and [`Self::execute_plan`] puts them, so
+    /// [`Self::demand_queries`] is enough. Seeds put here must equal the
+    /// plan's, or the plan refuses with [`PlanRefusal::MagicSeedConflict`].
     pub fn demand_magic_rewrite(&mut self, rewrite: &MagicSetRewrite) {
         self.demand_magic(&rewrite.report);
         if rewrite.report.status != MagicSetStatus::Applied {
@@ -496,6 +502,77 @@ impl CubeExecutor {
         }
     }
 
+    /// Puts the seed rows `plan` carries (`ExecutionPlan::magic`): a set for
+    /// one bound argument, a relation for two, so a bound pair stays
+    /// correlated. Rows the host already put for the same relation must be
+    /// the same rows; otherwise they are another demand and are refused.
+    fn put_plan_seeds(&mut self, plan: &ExecutionPlan) -> Result<(), PlanRefusal> {
+        let id = |v: &ConstValue| match v {
+            ConstValue::U32(i) => Some(*i),
+            ConstValue::U64(i) => u32::try_from(*i).ok(),
+            ConstValue::I32(i) => u32::try_from(*i).ok(),
+            ConstValue::I64(i) => u32::try_from(*i).ok(),
+            _ => None,
+        };
+        for seed in &plan.magic.seeds {
+            let name = &seed.relation;
+            let unrepresentable = || PlanRefusal::MagicSeedUnrepresentable(name.clone());
+            let arity = plan
+                .magic
+                .relation(name)
+                .map(|r| r.arity())
+                .ok_or_else(unrepresentable)?;
+            match arity {
+                1 => {
+                    let mut ids = seed
+                        .rows
+                        .iter()
+                        .map(|row| match &row[..] {
+                            [a] => id(a),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<u32>>>()
+                        .ok_or_else(unrepresentable)?;
+                    ids.sort_unstable();
+                    ids.dedup();
+                    if let Some(host) = self.sets.get(name) {
+                        let mut host = host.clone();
+                        host.sort_unstable();
+                        host.dedup();
+                        if host != ids {
+                            return Err(PlanRefusal::MagicSeedConflict(name.clone()));
+                        }
+                    }
+                    self.sets.insert(name.clone(), ids);
+                }
+                2 => {
+                    let mut rows = seed
+                        .rows
+                        .iter()
+                        .map(|row| match &row[..] {
+                            [a, b] => Some((id(a)?, id(b)?)),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<(u32, u32)>>>()
+                        .ok_or_else(unrepresentable)?;
+                    rows.sort_unstable();
+                    rows.dedup();
+                    if let Some(host) = self.base.get(name) {
+                        let mut host = host.clone();
+                        host.sort_unstable();
+                        host.dedup();
+                        if host != rows {
+                            return Err(PlanRefusal::MagicSeedConflict(name.clone()));
+                        }
+                    }
+                    self.base.insert(name.clone(), rows);
+                }
+                _ => return Err(unrepresentable()),
+            }
+        }
+        Ok(())
+    }
+
     /// The head names the demand names for `plan`, or `None` for every head.
     fn demanded(&self, plan: &ExecutionPlan) -> Result<Option<BTreeSet<String>>, PlanRefusal> {
         let queries = || -> BTreeSet<String> {
@@ -508,7 +585,13 @@ impl CubeExecutor {
         Ok(match &self.demand {
             Demand::All => None,
             Demand::Named(d) => Some(d.clone()),
-            Demand::Queries => Some(queries()).filter(|h| !h.is_empty()),
+            // A magic plan demands its adorned predicates as well: the queries
+            // reach them through a binding (`reach/bf` demands `reach`).
+            Demand::Queries => {
+                let mut d = queries();
+                d.extend(plan.magic.relations.iter().map(|r| r.target.clone()));
+                Some(d).filter(|h| !h.is_empty())
+            }
             Demand::Magic { adorned, generated } => {
                 let heads: BTreeSet<&str> = plan
                     .rules_by_scc
@@ -549,6 +632,8 @@ impl CubeExecutor {
 
     /// Run every SCC of every stratum, in order, on one cube.
     pub fn execute_plan(&mut self, plan: &ExecutionPlan) -> Result<Report, PlanRefusal> {
+        // The plan's own seeds first, so intake sees them as supplied.
+        self.put_plan_seeds(plan)?;
         // Boundary: intern the data relations, once.
         self.intern(plan)?;
         // A report from another program is named as such before its seed.
@@ -559,13 +644,12 @@ impl CubeExecutor {
             .flatten()
             .map(|r| r.head.as_str())
             .collect();
-        if let Some(seed) = self
-            .empty_sets
-            .iter()
-            .chain(self.empty.iter())
-            .find(|n| n.starts_with("__xlog_magic_") && !derived.contains(n.as_str()))
-        {
-            return Err(PlanRefusal::MagicSeedMissing(seed.clone()));
+        if let Some(r) = plan.magic.relations.iter().find(|r| {
+            !derived.contains(r.name.as_str())
+                && !self.sets.contains_key(&r.name)
+                && !self.base.contains_key(&r.name)
+        }) {
+            return Err(PlanRefusal::MagicSeedMissing(r.name.clone()));
         }
         let none: &[(u32, u32)] = &[];
         let base: Vec<(Label, &[(u32, u32)])> = self
