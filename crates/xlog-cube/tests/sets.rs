@@ -278,3 +278,27 @@ fn a_column_head_keeps_its_stored_facts() {
     assert_eq!(rows(&ex, "g"), ones(&[1, 9]));
     assert!(report.refused.is_empty(), "{:?}", report.refused);
 }
+
+/// FAILS IF: a one-column projection of a recipe head reads the head's
+/// empty stand-in. `q` is two hops and stays a recipe; `h(X) :- q(X, W)`
+/// must answer from `q`'s rows, `h = {1}`, not from an empty relation.
+#[test]
+fn a_projection_of_a_recipe_head_reads_its_rows() {
+    let src = r#"
+        pred e(u32, u32). pred q(u32, u32). pred h(u32).
+        q(X, Z) :- e(X, Y), e(Y, Z).
+        h(X) :- q(X, W).
+    "#;
+    let (ex, report) = run(
+        src,
+        Input {
+            sets: &[],
+            pairs: &[("e", &[(1, 2), (2, 3)])],
+        },
+    );
+    let q: BTreeSet<Vec<u32>> = [vec![1, 3]].into_iter().collect();
+    assert_eq!(rows(&ex, "q"), q);
+    let h: BTreeSet<Vec<u32>> = [vec![1]].into_iter().collect();
+    assert_eq!(rows(&ex, "h"), h, "{report:?}");
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+}

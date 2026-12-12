@@ -757,8 +757,19 @@ impl CubeExecutor {
             let outcome = loop {
                 let outcome = if let Some(l) = self.reads_any(scc, &refused_heads) {
                     Err(Refusal::ReadsRefused(l))
-                } else if let Some((route, heads)) = self.route(scc, &store.exprs, &current, &arity)
-                {
+                } else if let Some((route, heads)) = {
+                    // A recipe head is not in the cube as rows: its id in
+                    // `current` is still the empty stand-in from intake. The
+                    // set route reads relations by id, so it must not see a
+                    // recipe head; a rule reading one takes the paths below,
+                    // which substitute the recipes or add the head.
+                    let live: HashMap<Label, u32> = current
+                        .iter()
+                        .filter(|(l, _)| !store.deferred.contains_key(l))
+                        .map(|(l, id)| (*l, *id))
+                        .collect();
+                    self.route(scc, &store.exprs, &live, &arity)
+                } {
                     // Download each head's answer; keep its expression, not the
                     // mask, for later readers.
                     let mut out = BTreeMap::new();
