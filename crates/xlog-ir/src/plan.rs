@@ -1,8 +1,8 @@
 //! Execution plan representation
 
 use crate::metadata::RirMeta;
-use crate::rir::RirNode;
-use xlog_core::{CompilationAllocationScope, RelId, Result};
+use crate::rir::{ConstValue, RirNode};
+use xlog_core::{CompilationAllocationScope, RelId, Result, ScalarType, Schema, XlogError};
 
 fn reserve_plan_vector<T>(
     scope: &mut Option<&mut CompilationAllocationScope<'_>>,
@@ -123,6 +123,176 @@ pub struct ExecutionPlan {
     /// must size Scan leaves without schema access (general Free Join
     /// multiway promotion).
     pub rel_arities: std::collections::HashMap<RelId, usize>,
+    /// The demand a magic-set rewrite established for this plan. Empty when
+    /// the program was not rewritten.
+    pub magic: MagicPlan,
+}
+
+/// One relation the magic-set rewrite generated.
+///
+/// It holds the bound arguments demanded of `target`, in the order of the
+/// `true` positions of `adornment`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MagicRelation {
+    /// Name of the generated relation.
+    pub name: String,
+    /// The predicate whose demand this relation carries.
+    pub target: String,
+    /// Bound (`true`) and free (`false`) argument positions of `target`.
+    pub adornment: Vec<bool>,
+    /// Column types of the relation, one per bound argument.
+    pub columns: Vec<ScalarType>,
+}
+
+impl MagicRelation {
+    /// Number of columns: one per bound argument of `target`.
+    pub fn arity(&self) -> usize {
+        self.adornment.iter().filter(|bound| **bound).count()
+    }
+}
+
+/// The seed rows the rewrite generated for one magic relation.
+///
+/// These are the demands of the program's queries. A runtime loads them
+/// with its host facts; no other source supplies them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MagicSeed {
+    /// Name of the magic relation, one of [`MagicPlan::relations`].
+    pub relation: String,
+    /// The seed rows, each [`MagicRelation::arity`] values wide.
+    pub rows: Vec<Vec<ConstValue>>,
+}
+
+/// The magic-set demand an [`ExecutionPlan`] carries.
+///
+/// A rewritten plan is self-contained: `relations` names every generated
+/// relation with the predicate and adornment it guards, and `seeds` holds
+/// the rows that start the demand. Every relation in `seeds` is in
+/// `relations`. A relation without a seed is derived by the plan's rules.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MagicPlan {
+    /// Every relation the rewrite generated.
+    pub relations: Vec<MagicRelation>,
+    /// The seed rows, at most one entry per relation.
+    pub seeds: Vec<MagicSeed>,
+}
+
+impl MagicPlan {
+    /// True when the program was not magic-rewritten.
+    pub fn is_empty(&self) -> bool {
+        self.relations.is_empty()
+    }
+
+    /// The generated relation called `name`.
+    pub fn relation(&self, name: &str) -> Option<&MagicRelation> {
+        self.relations.iter().find(|r| r.name == name)
+    }
+
+    /// The seed rows of the relation called `name`.
+    pub fn seed(&self, name: &str) -> Option<&MagicSeed> {
+        self.seeds.iter().find(|s| s.relation == name)
+    }
+
+    /// The schema and little-endian column bytes of `seed`, ready to load as
+    /// a relation buffer. Symbols are interned as a fact's symbols are. An
+    /// error names a seed whose relation is unknown or whose value does not
+    /// match its column type.
+    pub fn encode_seed(&self, seed: &MagicSeed) -> Result<(Schema, Vec<Vec<u8>>)> {
+        let mismatch =
+            |what: &str| XlogError::Execution(format!("magic seed {}: {what}", seed.relation));
+        let relation = self
+            .relation(&seed.relation)
+            .ok_or_else(|| mismatch("no such magic relation in the plan"))?;
+        let schema = Schema::new(
+            relation
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (format!("c{i}"), *t))
+                .collect(),
+        );
+        let mut columns: Vec<Vec<u8>> = vec![Vec::new(); relation.columns.len()];
+        for row in &seed.rows {
+            if row.len() != relation.columns.len() {
+                return Err(mismatch("row width differs from the relation's"));
+            }
+            for ((value, typ), out) in row.iter().zip(&relation.columns).zip(&mut columns) {
+                match (typ, value) {
+                    (ScalarType::U32, ConstValue::U32(v)) => {
+                        out.extend_from_slice(&v.to_le_bytes())
+                    }
+                    (ScalarType::U64, ConstValue::U64(v)) => {
+                        out.extend_from_slice(&v.to_le_bytes())
+                    }
+                    (ScalarType::I32, ConstValue::I32(v)) => {
+                        out.extend_from_slice(&v.to_le_bytes())
+                    }
+                    (ScalarType::I64, ConstValue::I64(v)) => {
+                        out.extend_from_slice(&v.to_le_bytes())
+                    }
+                    (ScalarType::F32, ConstValue::F32(v)) => {
+                        out.extend_from_slice(&v.to_le_bytes())
+                    }
+                    (ScalarType::F64, ConstValue::F64(v)) => {
+                        out.extend_from_slice(&v.to_le_bytes())
+                    }
+                    (ScalarType::Bool, ConstValue::Bool(v)) => out.push(u8::from(*v)),
+                    (ScalarType::Symbol, ConstValue::Symbol(v)) => {
+                        out.extend_from_slice(&xlog_core::symbol::intern(v).to_le_bytes())
+                    }
+                    _ => return Err(mismatch("a value does not match its column type")),
+                }
+            }
+        }
+        Ok((schema, columns))
+    }
+
+    /// Heap storage of a clone of this value.
+    pub fn owned_allocation_bytes(&self) -> Result<u64> {
+        let overflow = || xlog_core::XlogError::allocation_extent_overflow("magic plan clone");
+        let mut bytes =
+            xlog_core::push_vector_allocation_bytes::<MagicRelation>(self.relations.len())?
+                .checked_add(xlog_core::push_vector_allocation_bytes::<MagicSeed>(
+                    self.seeds.len(),
+                )?)
+                .ok_or_else(overflow)?;
+        for relation in &self.relations {
+            bytes = bytes
+                .checked_add(relation.name.len() as u64)
+                .and_then(|b| b.checked_add(relation.target.len() as u64))
+                .ok_or_else(overflow)?
+                .checked_add(xlog_core::push_vector_allocation_bytes::<bool>(
+                    relation.adornment.len(),
+                )?)
+                .ok_or_else(overflow)?
+                .checked_add(xlog_core::push_vector_allocation_bytes::<ScalarType>(
+                    relation.columns.len(),
+                )?)
+                .ok_or_else(overflow)?;
+        }
+        for seed in &self.seeds {
+            bytes = bytes
+                .checked_add(seed.relation.len() as u64)
+                .ok_or_else(overflow)?
+                .checked_add(xlog_core::push_vector_allocation_bytes::<Vec<ConstValue>>(
+                    seed.rows.len(),
+                )?)
+                .ok_or_else(overflow)?;
+            for row in &seed.rows {
+                bytes = bytes
+                    .checked_add(xlog_core::push_vector_allocation_bytes::<ConstValue>(
+                        row.len(),
+                    )?)
+                    .ok_or_else(overflow)?;
+                for value in row {
+                    if let ConstValue::Symbol(s) = value {
+                        bytes = bytes.checked_add(s.len() as u64).ok_or_else(overflow)?;
+                    }
+                }
+            }
+        }
+        Ok(bytes)
+    }
 }
 
 impl ExecutionPlan {
@@ -187,6 +357,9 @@ impl ExecutionPlan {
                     .ok_or_else(overflow)?;
             }
         }
+        bytes = bytes
+            .checked_add(self.magic.owned_allocation_bytes()?)
+            .ok_or_else(overflow)?;
         Ok(bytes)
     }
 
@@ -199,6 +372,7 @@ impl ExecutionPlan {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: std::collections::HashMap::new(),
+            magic: MagicPlan::default(),
         }
     }
 
@@ -489,6 +663,10 @@ impl ExecutionPlan {
                     xlog_core::hash_allocation_bytes::<RelId, usize>(self.rel_arities.len())
                         .and_then(|bytes| scope.acquire(bytes))
                 );
+                allocate!(self
+                    .magic
+                    .owned_allocation_bytes()
+                    .and_then(|bytes| scope.acquire(bytes)));
             }
             Some(Self {
                 sccs,
@@ -497,6 +675,7 @@ impl ExecutionPlan {
                 generated_query_rules,
                 est_memory_peak: self.est_memory_peak,
                 rel_arities: self.rel_arities.clone(),
+                magic: self.magic.clone(),
             })
         })();
         match failure {
@@ -555,6 +734,7 @@ impl PlanBuilder {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: std::collections::HashMap::new(),
+            magic: Default::default(),
         }
     }
 }
@@ -708,6 +888,7 @@ mod tests {
             }],
             est_memory_peak: 123,
             rel_arities: [(RelId(10), 1), (RelId(12), 1)].into_iter().collect(),
+            magic: Default::default(),
         };
         let original_heads = plan
             .rules_by_scc
@@ -807,6 +988,7 @@ mod tests {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: Default::default(),
+            magic: Default::default(),
         };
 
         assert!(plan

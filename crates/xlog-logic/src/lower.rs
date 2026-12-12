@@ -2542,6 +2542,113 @@ impl Lowerer {
                 plan.rel_arities.insert(id, fact.head.terms.len());
             }
         }
+        plan.magic = self.lower_magic_plan_with_owner(program, allocations)?;
+        Ok(plan)
+    }
+
+    /// The magic-set demand of a rewritten program, carried by the plan so
+    /// no runtime needs the rewrite's report: every generated relation with
+    /// its target and adornment, and the seed facts the rewrite added.
+    fn lower_magic_plan_with_owner(
+        &self,
+        program: &Program,
+        allocations: &mut LoweringAllocations<'_, '_>,
+    ) -> Result<xlog_ir::MagicPlan> {
+        use std::collections::BTreeMap;
+        let mut plan = xlog_ir::MagicPlan::default();
+        if !matches!(
+            program.directives.magic_sets,
+            Some(crate::ast::MagicSetsMode::Auto | crate::ast::MagicSetsMode::On)
+        ) {
+            return Ok(plan);
+        }
+        let mut relations: BTreeMap<&str, xlog_ir::MagicRelation> = BTreeMap::new();
+        for rule in &program.rules {
+            let name = rule.head.predicate.as_str();
+            if relations.contains_key(name) {
+                continue;
+            }
+            let Some((target, adornment)) = crate::magic_sets::parse_magic_predicate(name) else {
+                continue;
+            };
+            allocations.acquire(crate::compile::btree_insert_allocation_bytes::<
+                &str,
+                xlog_ir::MagicRelation,
+            >(relations.len())?)?;
+            let width = adornment.iter().filter(|bound| **bound).count();
+            let schema = self.schemas.get(name);
+            let columns: Vec<ScalarType> = (0..width)
+                .map(|i| {
+                    schema
+                        .and_then(|schema| schema.column_type(i))
+                        .unwrap_or(ScalarType::U32)
+                })
+                .collect();
+            allocations.acquire(name.len() as u64)?;
+            allocations.acquire(target.len() as u64)?;
+            allocations.vector::<bool>(adornment.len())?;
+            allocations.vector::<ScalarType>(columns.len())?;
+            relations.insert(
+                name,
+                xlog_ir::MagicRelation {
+                    name: name.to_string(),
+                    target: target.to_string(),
+                    adornment,
+                    columns,
+                },
+            );
+        }
+        if relations.is_empty() {
+            return Ok(plan);
+        }
+        let mut seeds: BTreeMap<&str, Vec<Vec<ConstValue>>> = BTreeMap::new();
+        for fact in program.facts() {
+            let name = fact.head.predicate.as_str();
+            let Some(relation) = relations.get(name) else {
+                continue;
+            };
+            if fact.head.terms.len() != relation.arity() {
+                return Err(allocations.compilation_error(format_args!(
+                    "magic seed {name} has {} values, its relation has {} columns",
+                    fact.head.terms.len(),
+                    relation.arity()
+                )));
+            }
+            allocations.vector::<ConstValue>(fact.head.terms.len())?;
+            let mut row = Vec::with_capacity(fact.head.terms.len());
+            for (column, term) in fact.head.terms.iter().enumerate() {
+                let typ = relation.columns[column];
+                let Some(value) = term_to_typed_const_value_with_owner(term, typ, allocations)?
+                else {
+                    return Err(allocations.compilation_error(format_args!(
+                        "magic seed {name} column {column} is not a ground value"
+                    )));
+                };
+                row.push(value);
+            }
+            let rows = match seeds.get_mut(name) {
+                Some(rows) => rows,
+                None => {
+                    allocations.acquire(crate::compile::btree_insert_allocation_bytes::<
+                        &str,
+                        Vec<Vec<ConstValue>>,
+                    >(seeds.len())?)?;
+                    seeds.entry(name).or_default()
+                }
+            };
+            allocations.vector::<Vec<ConstValue>>(rows.len() + 1)?;
+            rows.push(row);
+        }
+        allocations.vector::<xlog_ir::MagicRelation>(relations.len())?;
+        allocations.vector::<xlog_ir::MagicSeed>(seeds.len())?;
+        plan.seeds = seeds
+            .into_iter()
+            .map(|(relation, rows)| xlog_ir::MagicSeed {
+                relation: relation.to_string(),
+                rows,
+            })
+            .collect();
+        plan.relations = relations.into_values().collect();
         Ok(plan)
     }
 

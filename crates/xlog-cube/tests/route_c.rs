@@ -388,15 +388,138 @@ fn the_adorned_predicates_join_the_demand() {
     assert_eq!(ex.relation("two"), None);
 }
 
-/// FAILS IF: a magic-rewritten plan runs with no seed. The seed is a fact of
-/// the rewritten program that the execution plan does not carry; without it
-/// every magic-guarded rule reads an empty set and the query answers
-/// nothing, silently.
+/// Compile `src` and register its relations, with `edge` as the only host
+/// facts. Nothing from the compiler's magic-set report is read: whatever
+/// the plan needs about its demand, it carries.
+fn compiled_with_edges(src: &str, e: &[(u32, u32)]) -> (xlog_ir::ExecutionPlan, CubeExecutor) {
+    let mut c = Compiler::new();
+    let plan = c.compile(src).expect("compile");
+    let mut ex = CubeExecutor::new();
+    for (name, id) in c.rel_ids() {
+        ex.register_relation(*id, name);
+    }
+    ex.put_relation("edge", e);
+    ex.demand_queries();
+    (plan, ex)
+}
+
+/// FAILS IF: a compiled magic plan is not self-contained (EXO-462): run with
+/// `edge` as the only host facts and no rewrite report, it must answer as
+/// the program without the pragma, and its derived rows must be only the
+/// seed's.
+#[test]
+fn a_compiled_magic_plan_carries_its_own_seed() {
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (10, 11), (11, 12)];
+    let (plain, _) = run(PLAIN_REACH, &[("edge", e)]);
+    let (plan, mut ex) = compiled_with_edges(MAGIC_REACH, e);
+    let seed = plan
+        .magic
+        .seed("__xlog_magic_reach_bf")
+        .expect("the plan's seed");
+    assert_eq!(seed.rows, vec![vec![xlog_ir::ConstValue::U32(1)]]);
+    let rep = ex.execute_plan(&plan).expect("a seeded plan runs");
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert_eq!(rows(&ex, "reach"), set(&[[1, 2], [1, 3]]));
+    assert_eq!(rows(&ex, "__xlog_query_0"), rows(&plain, "__xlog_query_0"));
+    assert!(!rows(&ex, "__xlog_query_0").is_empty());
+}
+
+/// FAILS IF: a binary seed the plan carries loses its pairing: the bound
+/// pairs must arrive as one relation of pairs, never as two sets.
+#[test]
+fn a_compiled_binary_seed_stays_a_relation_of_pairs() {
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (4, 5), (2, 5), (6, 7)];
+    let (plain, _) = run(PLAIN_BB, &[("edge", e)]);
+    let (plan, mut ex) = compiled_with_edges(MAGIC_BB, e);
+    ex.execute_plan(&plan).expect("a seeded plan runs");
+    assert_eq!(
+        rows(&ex, "__xlog_magic_reach_bb"),
+        set(&[[1, 3], [4, 5], [1, 7]])
+    );
+    let (got, all) = (rows(&ex, "reach"), rows(&plain, "reach"));
+    assert!(got.is_subset(&all), "{got:?} not within {all:?}");
+    assert!(got.contains(&vec![1, 3]) && got.contains(&vec![4, 5]));
+    assert!(!got.contains(&vec![6, 7]));
+}
+
+/// FAILS IF: an established empty seed is confused with an absent one. A
+/// seed the plan establishes with no rows is a demand for nothing: the plan
+/// runs and answers nothing.
+#[test]
+fn an_established_empty_seed_runs_and_answers_nothing() {
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3)];
+    let (mut plan, mut ex) = compiled_with_edges(MAGIC_REACH, e);
+    plan.magic.seeds[0].rows.clear();
+    let rep = ex
+        .execute_plan(&plan)
+        .expect("an empty seed is still a seed");
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert!(rows(&ex, "reach").is_empty());
+    assert!(rows(&ex, "__xlog_query_0").is_empty());
+}
+
+/// FAILS IF: rows the host put for a magic relation are accepted when they
+/// are not the plan's seed: they are another query's demand.
+#[test]
+fn a_seed_from_another_demand_is_refused() {
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (10, 11)];
+    let (plan, mut ex) = compiled_with_edges(MAGIC_REACH, e);
+    ex.put_set("__xlog_magic_reach_bf", &[10]);
+    assert_eq!(
+        ex.execute_plan(&plan).err(),
+        Some(xlog_cube::PlanRefusal::MagicSeedConflict(
+            "__xlog_magic_reach_bf".to_string()
+        ))
+    );
+    // Silence twin: the plan's own seed, put by the host, runs.
+    let (plan, mut ex) = compiled_with_edges(MAGIC_REACH, e);
+    ex.put_set("__xlog_magic_reach_bf", &[1]);
+    ex.execute_plan(&plan).expect("the same seed runs");
+    assert_eq!(rows(&ex, "reach"), set(&[[1, 2], [1, 3]]));
+}
+
+/// FAILS IF: host pairs for a binary magic relation are accepted when they
+/// are not the plan's pairs.
+#[test]
+fn a_pair_seed_from_another_demand_is_refused() {
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (4, 5)];
+    let (plan, mut ex) = compiled_with_edges(MAGIC_BB, e);
+    ex.put_relation("__xlog_magic_reach_bb", &[(1, 3), (4, 5)]);
+    assert_eq!(
+        ex.execute_plan(&plan).err(),
+        Some(xlog_cube::PlanRefusal::MagicSeedConflict(
+            "__xlog_magic_reach_bb".to_string()
+        ))
+    );
+    // Silence twin: the plan's own pairs, in another order, run.
+    let (plan, mut ex) = compiled_with_edges(MAGIC_BB, e);
+    ex.put_relation("__xlog_magic_reach_bb", &[(1, 7), (4, 5), (1, 3)]);
+    ex.execute_plan(&plan).expect("the same pairs run");
+}
+
+/// FAILS IF: a seed value the cube cannot hold is dropped instead of refused.
+#[test]
+fn a_seed_the_cube_cannot_hold_is_refused() {
+    let (mut plan, mut ex) = compiled_with_edges(MAGIC_REACH, &[(1, 2)]);
+    plan.magic.seeds[0].rows = vec![vec![xlog_ir::ConstValue::Symbol("a".into())]];
+    assert_eq!(
+        ex.execute_plan(&plan).err(),
+        Some(xlog_cube::PlanRefusal::MagicSeedUnrepresentable(
+            "__xlog_magic_reach_bf".to_string()
+        ))
+    );
+}
+
+/// FAILS IF: a plan naming a magic relation without a seed runs. Without a
+/// seed every magic-guarded rule reads an empty set and the query answers
+/// nothing, silently. A compiled plan always carries its seed; the seed is
+/// removed here to stand for a plan built without one.
 #[test]
 fn a_magic_plan_without_its_seed_is_refused() {
     let e: &[(u32, u32)] = &[(1, 2), (2, 3)];
     let mut c = Compiler::new();
-    let plan = c.compile(MAGIC_REACH).expect("compile");
+    let mut plan = c.compile(MAGIC_REACH).expect("compile");
+    plan.magic.seeds.clear();
     let mut ex = CubeExecutor::new();
     for (name, id) in c.rel_ids() {
         ex.register_relation(*id, name);
@@ -482,8 +605,8 @@ fn a_correlated_demand_is_a_binary_seed_relation() {
     let (got, all) = (rows(&ex, "reach"), rows(&plain, "reach"));
     for pair in [[1u32, 3], [4, 5], [1, 7]] {
         assert_eq!(
-            got.contains(&pair.to_vec()),
-            all.contains(&pair.to_vec()),
+            got.contains(pair.as_slice()),
+            all.contains(pair.as_slice()),
             "{pair:?}"
         );
     }
@@ -500,7 +623,8 @@ fn a_correlated_demand_is_a_binary_seed_relation() {
 #[test]
 fn a_missing_binary_seed_is_refused() {
     let mut c = Compiler::new();
-    let plan = c.compile(MAGIC_BB).expect("compile");
+    let mut plan = c.compile(MAGIC_BB).expect("compile");
+    plan.magic.seeds.clear();
     let mut ex = CubeExecutor::new();
     for (name, id) in c.rel_ids() {
         ex.register_relation(*id, name);
