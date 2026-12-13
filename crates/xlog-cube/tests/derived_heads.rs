@@ -661,17 +661,19 @@ const PLAIN_UNARY: &str = r#"
     ?- r(1).
 "#;
 
-/// FAILS IF: magic sets change what the cube admits for a one-column
-/// recursion, or when the cube admits it, change its answer.
+/// FAILS IF: a one-column recursion that steps backwards (`r(X) :- e(X, Y),
+/// r(Y)`: X reaches a start) is refused, answers differently from a hand
+/// count, or changes its answer under magic sets.
 ///
-/// Pinned as it stands: `r(X) :- e(X, Y), r(Y)` steps along `e` backwards
-/// (column 1 to column 0), and the Reach route steps forwards only, so the
-/// program is refused with and without magic sets, for the same reason.
-/// When a backward Reach lands, the refusal assertions flip to answers.
+/// `e` is `1 -> 2 -> 3` and `7 -> 8`, `start = {3, 8}`. Without magic sets
+/// `r = {1, 2, 3, 7, 8}`. With them the demand of `?- r(1)` is `{1, 2, 3}`
+/// (the positions reachable from 1), so `r` is `{1, 2, 3}`: the component
+/// `7 -> 8`, which no query demands, is not derived. Every derived row is a
+/// row of the plain answer, and the demanded position 1 is in both.
 #[test]
-fn a_unary_magic_recursion_is_refused_exactly_as_without_magic() {
+fn a_unary_backward_recursion_runs_with_and_without_magic() {
     let e: &[(u32, u32)] = &[(1, 2), (2, 3), (7, 8)];
-    let run_sets = |src: &str, magic: bool| {
+    let run_sets = |src: &str| {
         let mut c = Compiler::new();
         let plan = c.compile(src).expect("compile");
         let mut ex = CubeExecutor::new();
@@ -680,14 +682,22 @@ fn a_unary_magic_recursion_is_refused_exactly_as_without_magic() {
         }
         ex.put_relation("e", e);
         ex.put_set("start", &[3, 8]);
-        if magic {
-            let p = xlog_logic::parse_program(src).expect("parse");
-            ex.demand_magic_rewrite(&xlog_logic::rewrite_magic_sets(&p).expect("rewrite"));
-        }
-        ex.execute_plan(&plan).expect("plan")
+        let rep = ex.execute_plan(&plan).expect("plan");
+        (ex, rep)
     };
-    let plain = run_sets(PLAIN_UNARY, false);
-    let magic = run_sets(MAGIC_UNARY, true);
-    assert_eq!(magic.refused, plain.refused, "magic sets change no refusal");
-    assert!(refused(&plain, "r"), "{:?}", plain.refused);
+    let (plain, prep) = run_sets(PLAIN_UNARY);
+    let (magic, mrep) = run_sets(MAGIC_UNARY);
+    assert!(!refused(&prep, "r"), "{:?}", prep.refused);
+    assert!(!refused(&mrep, "r"), "{:?}", mrep.refused);
+    assert_eq!(rows(&plain, "r"), set(&[[1], [2], [3], [7], [8]]));
+    assert_eq!(rows(&magic, "__xlog_magic_r_b"), set(&[[1], [2], [3]]));
+    assert_eq!(rows(&magic, "r"), set(&[[1], [2], [3]]));
+    assert!(rows(&magic, "r").is_subset(&rows(&plain, "r")));
+    // Both heads take the Reach route: `r` backwards in both runs, the magic
+    // demand forwards. The ground query's head is a computed column, refused
+    // with and without magic sets alike, so `r` is the witness.
+    let reach = |h: &str| (h.to_string(), "reach".to_string());
+    assert_eq!(prep.routed, vec![reach("r")]);
+    assert_eq!(mrep.routed, vec![reach("__xlog_magic_r_b"), reach("r")]);
+    assert_eq!(mrep.refused, prep.refused, "magic sets change no refusal");
 }

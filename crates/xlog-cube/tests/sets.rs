@@ -227,10 +227,12 @@ fn a_reader_of_an_unrouted_head_is_not_routed() {
     );
 }
 
-/// The step must go from the recursive atom's variable to the head's: a
-/// reversed edge, or no target filter, is not routed.
+/// A reversed edge is a backward Reach, and a step with no filter lands in
+/// the edge's own landing column: both are routed, and both answer
+/// as a hand count. `e` is `1 -> 2 -> 3`, `s = {1}` forwards, `s = {3}`
+/// backwards.
 #[test]
-fn other_recursive_shapes_are_not_routed() {
+fn reversed_and_unfiltered_steps_are_routed() {
     let reversed = r#"
         pred f(u32). pred e(u32, u32). pred s(u32). pred r(u32).
         r(P) :- s(P).
@@ -241,20 +243,59 @@ fn other_recursive_shapes_are_not_routed() {
         r(P) :- s(P).
         r(Q) :- r(P), e(P, Q).
     "#;
-    for src in [reversed, unfiltered] {
-        let (_, report) = run(
-            src,
-            Input {
-                sets: &[("f", &[1, 2]), ("s", &[1])],
-                pairs: &[("e", &[(1, 2)])],
-            },
-        );
-        assert!(
-            report.routed.iter().all(|(h, _)| h != "r"),
-            "{src}: {:?}",
-            report.routed
-        );
-    }
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3)];
+    // Backwards from 3, landing only in f = {2}: 1 is not in f.
+    let (ex, report) = run(
+        reversed,
+        Input {
+            sets: &[("f", &[2]), ("s", &[3])],
+            pairs: &[("e", e)],
+        },
+    );
+    assert!(
+        report.routed.iter().any(|(h, _)| h == "r"),
+        "{:?}",
+        report.routed
+    );
+    let got: BTreeSet<Vec<u32>> = [vec![2], vec![3]].into_iter().collect();
+    assert_eq!(rows(&ex, "r"), got);
+    // Forwards from 1, unfiltered.
+    let (ex, report) = run(
+        unfiltered,
+        Input {
+            sets: &[("s", &[1])],
+            pairs: &[("e", e)],
+        },
+    );
+    assert!(
+        report.routed.iter().any(|(h, _)| h == "r"),
+        "{:?}",
+        report.routed
+    );
+    let got: BTreeSet<Vec<u32>> = [vec![1], vec![2], vec![3]].into_iter().collect();
+    assert_eq!(rows(&ex, "r"), got);
+}
+
+/// A step through two edges is not one Reach step: it is not routed.
+#[test]
+fn a_two_edge_step_is_not_routed() {
+    let src = r#"
+        pred e(u32, u32). pred s(u32). pred r(u32).
+        r(P) :- s(P).
+        r(Q) :- r(P), e(P, M), e(M, Q).
+    "#;
+    let (_, report) = run(
+        src,
+        Input {
+            sets: &[("s", &[1])],
+            pairs: &[("e", &[(1, 2), (2, 3)])],
+        },
+    );
+    assert!(
+        report.routed.iter().all(|(h, _)| h != "r"),
+        "{:?}",
+        report.routed
+    );
 }
 
 /// `h(X) :- r(X, Y).` is a column leaf, so `h` is routed, and the
