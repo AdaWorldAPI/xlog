@@ -383,6 +383,23 @@ struct Recipe {
     head: Vec<u8>,
 }
 
+impl Recipe {
+    /// Whether the head names every body variable exactly once: the only wide
+    /// head whose rows are the body's witnesses. A head that drops a variable
+    /// would be a projection of witnesses, and one that repeats a variable a
+    /// restriction of them; neither is built (`Refusal::Existential`).
+    fn keeps_each_variable_once(&self) -> bool {
+        let mut seen = vec![false; self.k];
+        for &x in &self.head {
+            match seen.get_mut(usize::from(x)) {
+                Some(s) if !*s => *s = true,
+                _ => return false,
+            }
+        }
+        !seen.contains(&false)
+    }
+}
+
 impl Store {
     /// Add binary rows as a cube relation; `None` for rows of another arity.
     fn add(&mut self, rows: &Rows) -> Result<Option<u32>, CubeRefusal> {
@@ -1741,13 +1758,7 @@ impl CubeExecutor {
         if let [u, v] = r.head[..] {
             return Self::decode(store, &Self::answer(store, r, [u, v])?);
         }
-        let mut seen = vec![false; r.k];
-        for &x in &r.head {
-            if std::mem::replace(&mut seen[usize::from(x)], true) {
-                return Err(Refusal::Existential);
-            }
-        }
-        if seen.contains(&false) {
+        if !r.keeps_each_variable_once() {
             return Err(Refusal::Existential);
         }
         let flat = store
