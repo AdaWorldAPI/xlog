@@ -58,12 +58,16 @@ jobs:
         env:
           ACTIONLINT_ASSET_ID: "221573254" # v1.7.7, linux_amd64
           ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+          # Unauthenticated release-asset requests are refused (403) on this
+          # runner; the job token authenticates the download.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           actionlint_dir=$(mktemp -d)
           actionlint_archive="$actionlint_dir/actionlint.tar.gz"
           curl --fail --show-error --location \
             --header 'Accept: application/octet-stream' \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
             --retry 3 \
             --retry-all-errors \
             --output "$actionlint_archive" \

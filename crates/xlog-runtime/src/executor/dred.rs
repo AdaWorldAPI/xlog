@@ -1242,6 +1242,7 @@ mod tests {
             generated_query_rules: vec![],
             est_memory_peak: 0,
             rel_arities: HashMap::new(),
+            magic: Default::default(),
         };
 
         let changed = HashSet::from(["edge"]);
