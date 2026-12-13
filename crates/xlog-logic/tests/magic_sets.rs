@@ -307,7 +307,7 @@ const MAGIC_REACH: &str = r#"
     ?- reach(4, Y).
 "#;
 
-/// FAILS IF: a compiled magic plan is not self-contained (EXO-462). The
+/// FAILS IF: a compiled magic plan is not self-contained. The
 /// plan must name each generated relation with the predicate and adornment
 /// it guards, and carry the seed rows typed by the relation's schema, so no
 /// runtime needs the rewrite's report or the `__xlog_magic_` name.

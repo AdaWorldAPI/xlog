@@ -1,6 +1,6 @@
-//! D-XLOG-W5-C: one-column heads routed to cube set expressions. The
-//! acceptance target is the G1c witness of `replay_reachable`
-//! (lance-graph `crates/xlog-coverage-probe/tests/witness.rs`).
+//! One-column heads routed to cube set expressions. The acceptance target
+//! is the `replay_reachable` program: frontier {1,2,3}, widened {1}, edges
+//! 1->2->3->4, blocked {3}; replay = {1,2,3} and rollback = {3}.
 
 use std::collections::BTreeSet;
 
@@ -74,7 +74,7 @@ fn replay(blocked: &[u32]) -> (CubeExecutor, Report) {
 }
 
 #[test]
-fn replay_reachable_runs_on_the_cube_with_the_g1c_answer() {
+fn replay_reachable_runs_on_the_cube_with_the_hand_counted_answer() {
     let (ex, report) = replay(&[3]);
     assert_eq!(rows(&ex, "promoted"), ones(&[1]));
     assert_eq!(
@@ -198,9 +198,8 @@ fn stored_facts_join_a_routed_head() {
 
 /// A one-column head the old path produces (here a projection of a binary
 /// join) is not a set, so a reader of it is not routed: it is refused, never
-/// answered from facts stored for that head alone. (Before EXO-394 this test
-/// used `h(X) :- r(X, Y).`, which is now a column leaf and routed; see
-/// `a_column_head_keeps_its_stored_facts`.)
+/// answered from facts stored for that head alone. (`h(X) :- r(X, Y).` is a
+/// column leaf and routed; see `a_column_head_keeps_its_stored_facts`.)
 #[test]
 fn a_reader_of_an_unrouted_head_is_not_routed() {
     let src = r#"
@@ -258,7 +257,7 @@ fn other_recursive_shapes_are_not_routed() {
     }
 }
 
-/// EXO-394: `h(X) :- r(X, Y).` is a column leaf, so `h` is routed, and the
+/// `h(X) :- r(X, Y).` is a column leaf, so `h` is routed, and the
 /// facts a host stored for `h` stay part of its answer: h = col(r, 0) ∪ {9}.
 #[test]
 fn a_column_head_keeps_its_stored_facts() {

@@ -1,4 +1,4 @@
-//! One-column heads on the cube (D-XLOG-W5-C).
+//! One-column heads on the cube.
 //!
 //! A one-column relation is a stored set in the cube
 //! (`lance_graph_xlog::cube::Cube::add_set`), and a one-column head is a
@@ -15,7 +15,7 @@
 //!   target: and(f) }`.
 //!
 //! A non-recursive SCC whose rules do not have the Set shape is also routed
-//! when every rule body is a **one-column set term** (EXO-394): a one-column
+//! when every rule body is a **one-column set term**: a one-column
 //! scan, a column of a binary relation in the cube (`h(X) :- r(_, X).` is
 //! `Project(Scan r, [1])`, a `SetExpr::Column`), a `Diff` of two terms (XLOG's
 //! lowering of `not`), or a semi-join of two terms on column 0. So

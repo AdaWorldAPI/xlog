@@ -1,4 +1,4 @@
-//! EXO-394: stratified negation over one-column sets. `not p(X)` lowers to a
+//! Stratified negation over one-column sets. `not p(X)` lowers to a
 //! semi-join over a `Diff`; a one-column read of a binary relation lowers to
 //! `Project(Scan r, [c])`, a cube `SetExpr::Column`. The expected rows are
 //! written out by hand from the facts.

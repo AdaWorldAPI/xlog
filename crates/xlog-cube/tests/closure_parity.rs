@@ -1,4 +1,5 @@
-//! C0: three-way closure parity (lance-graph D-STAUNEN-5, P1 acceptance).
+//! Three-way closure parity: the cube's resident closure, XLOG's compiled
+//! recursion and a scalar oracle must agree.
 //!
 //! One edge relation, three executions of `edge⁺`:
 //!

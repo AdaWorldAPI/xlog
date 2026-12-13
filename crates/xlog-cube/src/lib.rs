@@ -50,7 +50,7 @@
 //!
 //! - `Project { Filter { join tree, col != col ∧ … }, columns }`: one
 //!   conjunctive body, each `!=` a distinctness pair the cube clears inside
-//!   its walk (EXO-396). A two-column head is the demanded projection
+//!   its walk. A two-column head is the demanded projection
 //!   (`Cube::body_pair`); a head keeping every body variable is the
 //!   witnesses (`Cube::materialize_distinct_witnesses`). A wide head that
 //!   drops a variable is refused.
@@ -117,13 +117,13 @@ pub struct Report {
     /// The cube's counters after the plan.
     pub stats: CubeStats,
     /// Heads evaluated as set expressions on the cube instead of rows:
-    /// `(head, "set" | "reach")` (D-XLOG-W5-C). Every routed head is also in
+    /// `(head, "set" | "reach")`. Every routed head is also in
     /// `ran`.
     pub routed: Vec<(String, String)>,
     /// Derived binary heads that were added to the cube as relations, with
     /// why: `(head, reason)`. A non-recursive derived binary head whose rules
     /// all flatten to recipes is not added; its readers substitute the
-    /// recipes (EXO-396). It is added only when a reader cannot.
+    /// recipes. It is added only when a reader cannot.
     pub reingested: Vec<(String, String)>,
     /// Derived binary heads that stayed recipes for the whole plan: never
     /// added to the cube as relations. Their rows are downloaded unless the
@@ -1208,7 +1208,8 @@ impl CubeExecutor {
                 .map_err(|e| Refusal::Deferred(first, self.describe(&e)));
         }
         // A join with a one-column atom is a semijoin: the body runs as a
-        // recipe, the atom restricting its variable (EXO-457, magic sets).
+        // recipe, the atom restricting its variable (a magic-set seed
+        // is such an atom).
         let unary = |r: &RelId| store.arity.get(r) == Some(&1);
         if leaves.iter().any(unary)
             && !leaves.iter().all(unary)
@@ -1222,7 +1223,7 @@ impl CubeExecutor {
         }
         match body {
             RirNode::Scan { .. } | RirNode::Filter { .. } => self.single(store, resolve, body),
-            // Two columns of a wide relation: run its recipes (EXO-396).
+            // Two columns of a wide relation: run its recipes.
             RirNode::Project { input, columns }
                 if matches!(input.as_ref(), RirNode::Scan { rel }
                     if self.label(*rel).is_ok_and(|l| store.recipes.contains_key(&l))) =>

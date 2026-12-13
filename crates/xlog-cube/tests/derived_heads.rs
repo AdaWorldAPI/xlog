@@ -1,4 +1,4 @@
-//! Route C (EXO-396): a non-recursive derived binary head is a recipe. A
+//! Derived heads: a non-recursive derived binary head is a recipe. A
 //! reader whose body names it gets the head's rules substituted in place of
 //! the atom, and the head is not re-added to the cube as a relation. When
 //! the substitution is refused (variable limit, expansion budget, a shape the
@@ -403,7 +403,7 @@ fn compiled_with_edges(src: &str, e: &[(u32, u32)]) -> (xlog_ir::ExecutionPlan, 
     (plan, ex)
 }
 
-/// FAILS IF: a compiled magic plan is not self-contained (EXO-462): run with
+/// FAILS IF: a compiled magic plan is not self-contained: run with
 /// `edge` as the only host facts and no rewrite report, it must answer as
 /// the program without the pragma, and its derived rows must be only the
 /// seed's.

@@ -1,4 +1,4 @@
-//! EXO-396: wide derived relations kept as recipes, and `!=` over a join as
+//! Wide derived relations kept as recipes, and `!=` over a join as
 //! a distinctness pair inside the cube's walk. A rule reading two columns of
 //! a wide relation runs the relation's recipes (`Cube::body_pair`); it never
 //! reads the wide rows. Every expected answer is written out by hand from the

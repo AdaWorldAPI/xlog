@@ -1,4 +1,4 @@
-//! Does demand decouple query work from irrelevant graph size? (EXO-457)
+//! Does demand decouple query work from irrelevant graph size?
 //!
 //! One demanded chain `0 -> 1 -> .. -> L-1` stays fixed; `k` disconnected
 //! chains of the same length are added. `?- reach(0, Y)` runs with and
