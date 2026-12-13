@@ -14,6 +14,6 @@ license = "MIT OR Apache-2.0"
 xlog-core = { path = "../xlog-core" }
 xlog-ir = { path = "../xlog-ir" }
 xlog-logic = { path = "../xlog-logic" }
-lance-graph-xlog = { git = "https://github.com/AdaWorldAPI/lance-graph", rev = "25d7f3face64cc143d5eb7d5cd18f62877458e9c" }
-lance-graph-dt64 = { git = "https://github.com/AdaWorldAPI/lance-graph", rev = "25d7f3face64cc143d5eb7d5cd18f62877458e9c" }
-lance-graph-contract = { git = "https://github.com/AdaWorldAPI/lance-graph", rev = "25d7f3face64cc143d5eb7d5cd18f62877458e9c" }
+lance-graph-xlog = { git = "https://github.com/AdaWorldAPI/lance-graph", branch = "main" }
+lance-graph-dt64 = { git = "https://github.com/AdaWorldAPI/lance-graph", branch = "main" }
+lance-graph-contract = { git = "https://github.com/AdaWorldAPI/lance-graph", branch = "main" }
