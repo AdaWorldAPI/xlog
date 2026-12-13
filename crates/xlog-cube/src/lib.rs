@@ -36,6 +36,14 @@
 //! round's new rows (the delta) and every other atom the full relation. The
 //! SCC stops when a round derives nothing new.
 //!
+//! A recursive SCC with one binary member, whose rules flatten to
+//! conjunctive bodies over cube relations, that member, and its wide
+//! members, keeps that member's delta and full relation as presence planes
+//! instead (the `continuation` module; [`Report::continued`] names it): the
+//! recursive rule reads the planes as body operands, so no round decodes a
+//! row or adds a relation, and the members' rows are built once, after the
+//! fixpoint.
+//!
 //! Admitted rule bodies (binary `u32` relations only):
 //!
 //! - `Scan(r)`, `Filter { Scan(r), col == const }`, and `Project` over
@@ -104,6 +112,7 @@ use xlog_ir::{
 };
 use xlog_logic::{MagicSetReport, MagicSetRewrite, MagicSetStatus};
 
+mod continuation;
 mod sets;
 
 /// The most recipes one substitution may expand a body into.
@@ -140,6 +149,10 @@ pub struct Report {
     /// whose rows were never built: their rules ran only as recipes inside
     /// their readers. [`CubeExecutor::relation`] answers `None` for them.
     pub undecoded: Vec<String>,
+    /// Recursive SCCs whose state stayed presence between rounds (the
+    /// `continuation` module), by their binary member: no round decoded a
+    /// row or added a relation to the cube.
+    pub continued: Vec<String>,
 }
 
 /// Why a rule was not run on the cube.
@@ -740,6 +753,7 @@ impl CubeExecutor {
         }
         let arity = |rel: RelId| plan.rel_arities.get(&rel).copied();
         let mut routed: Vec<(Label, sets::Route)> = Vec::new();
+        let mut continued: Vec<Label> = Vec::new();
         let mut current: HashMap<Label, u32> = base
             .iter()
             .enumerate()
@@ -836,7 +850,13 @@ impl CubeExecutor {
                     for m in &scc.members {
                         store.exprs.remove(m);
                     }
-                    self.recursive_scc(&mut store, &current, scc, &put, &mut rounds)
+                    match self.continuation(&store, &current, scc, &put) {
+                        Some(c) => {
+                            continued.push(c.member());
+                            self.run_continuation(&mut store, &current, &c, &mut rounds)
+                        }
+                        None => self.recursive_scc(&mut store, &current, scc, &put, &mut rounds),
+                    }
                 } else {
                     for m in &scc.members {
                         store.exprs.remove(m);
@@ -922,6 +942,7 @@ impl CubeExecutor {
                 v.sort();
                 v
             },
+            continued: continued.iter().map(name).collect(),
         })
     }
 
