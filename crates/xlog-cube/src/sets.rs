@@ -9,10 +9,15 @@
 //!   a body of one-column set atoms on the head's variable:
 //!   `h(X) :- a(X), b(X).` → `a ∧ b`, rules or'ed.
 //! - **Reach**: a recursive SCC with one one-column member `h`, base rules
-//!   of the Set shape, and exactly one step rule
-//!   `h(Y) :- h(X), e(X, Y), f1(Y), …` where `e` is a binary relation in the
-//!   cube and at least one `f` is a set: `Reach { e, seed: or(base),
-//!   target: and(f) }`.
+//!   of the Set shape, and exactly one step rule along a binary relation `e`
+//!   in the cube, with set filters `f` on the head's variable:
+//!   - forward, `h(Y) :- h(X), e(X, Y), f1(Y), …`;
+//!   - backward, `h(X) :- e(X, Y), h(Y), f1(X), …`, read from the
+//!     backward rows of the same relation.
+//!
+//!   The answer is `Reach { e, dir, seed: or(base), target: and(f) }`. With
+//!   no filter the target is the column a step lands in (column 1 forwards,
+//!   column 0 backwards), which every step lands in anyway.
 //!
 //! A non-recursive SCC whose rules do not have the Set shape is also routed
 //! when every rule body is a **one-column set term**: a one-column
@@ -31,7 +36,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use lance_graph_xlog::cube::SetExpr;
+use lance_graph_xlog::cube::{ReachDir, SetExpr};
 use xlog_core::RelId;
 use xlog_ir::{JoinType, ProjectExpr, RirNode};
 
@@ -259,7 +264,7 @@ impl CubeExecutor {
             return None;
         };
         let mut base = Vec::new();
-        let mut step: Option<(u32, SetExpr)> = None;
+        let mut step: Option<(u32, ReachDir, Vec<SetExpr>)> = None;
         for (head, body) in &scc.rules {
             if head != h {
                 return None;
@@ -292,16 +297,28 @@ impl CubeExecutor {
                 }
             }
             let (x, (e, a, b)) = (x?, edge?);
-            if a != x || b != *y || x == *y {
+            if x == *y {
                 return None;
             }
-            step = Some((*current.get(&e)?, and_all(filters)?));
+            let dir = if a == x && b == *y {
+                ReachDir::Forward
+            } else if a == *y && b == x {
+                ReachDir::Backward
+            } else {
+                return None;
+            };
+            step = Some((*current.get(&e)?, dir, filters));
         }
-        let (rel, target) = step?;
+        let (rel, dir, filters) = step?;
+        let landing = match dir {
+            ReachDir::Forward => 1,
+            ReachDir::Backward => 0,
+        };
+        let target = and_all(filters).unwrap_or_else(|| SetExpr::column(rel, landing));
         base.extend(put(*h));
         let seed = or_all(base)?;
         let mut out = BTreeMap::new();
-        out.insert(*h, SetExpr::reach(rel, seed, target));
+        out.insert(*h, SetExpr::reach_dir(rel, dir, seed, target));
         Some((Route::Reach, out))
     }
 }
