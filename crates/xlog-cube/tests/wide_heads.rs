@@ -137,3 +137,57 @@ fn a_reordered_projection_of_a_recursive_wide_head_reads_every_column() {
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(rows(&ex, "rot"), want);
 }
+
+/// FAILS IF: a non-recursive copy of a recursive three-column head, and a
+/// rule reading that copy, are refused, fail the plan, or differ from the
+/// naive triangles.
+#[test]
+fn a_copy_of_a_recursive_wide_head_is_read_by_a_later_rule() {
+    let src = format!(
+        "{STABLE_TRIANGLE_RECURSIVE}
+        pred copy(u32, u32, u32).
+        pred out(u32, u32, u32).
+        copy(X, Y, Z) :- echo(X, Y, Z).
+        out(Z, Y, X) :- copy(X, Y, Z).
+        pred pair(u32, u32).
+        pair(X, Z) :- copy(X, Y, Z).
+    "
+    );
+    let e1: &[(u32, u32)] = &[(1, 2), (1, 3), (2, 3), (5, 6), (6, 7)];
+    let e2: &[(u32, u32)] = &[(2, 3), (3, 4), (2, 4), (6, 7), (7, 8)];
+    let e3: &[(u32, u32)] = &[(1, 3), (1, 4), (2, 4), (5, 7), (6, 9)];
+    let tri = triangles(e1, e2, e3);
+    let want: BTreeSet<Vec<u32>> = tri.iter().map(|r| vec![r[2], r[1], r[0]]).collect();
+    let (ex, report) = run(&src, &[("e1", e1), ("e2", e2), ("e3", e3)]);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(rows(&ex, "copy"), tri);
+    assert_eq!(rows(&ex, "out"), want);
+    // Two columns of a wide head that has no recipes read its rows too.
+    let pair: BTreeSet<Vec<u32>> = tri.iter().map(|r| vec![r[0], r[2]]).collect();
+    assert_eq!(rows(&ex, "pair"), pair);
+}
+
+/// FAILS IF: a join naming a three-column head fails the whole plan instead
+/// of refusing that rule. A recipe leaf is a two-column cube relation, so the
+/// rule is refused by name and every other head still runs.
+#[test]
+fn a_join_over_a_wide_head_is_refused_not_a_plan_error() {
+    let src = format!(
+        "{STABLE_TRIANGLE_RECURSIVE}
+        pred j(u32, u32).
+        j(X, W) :- echo(X, Y, Z), e1(Z, W), e2(W, X).
+    "
+    );
+    let e1: &[(u32, u32)] = &[(1, 2), (1, 3), (2, 3), (5, 6), (6, 7)];
+    let e2: &[(u32, u32)] = &[(2, 3), (3, 4), (2, 4), (6, 7), (7, 8)];
+    let e3: &[(u32, u32)] = &[(1, 3), (1, 4), (2, 4), (5, 7), (6, 9)];
+    let (ex, report) = run(&src, &[("e1", e1), ("e2", e2), ("e3", e3)]);
+    assert_eq!(
+        report.refused,
+        vec![(
+            "j".to_string(),
+            "a body atom wider than two columns is not a recipe leaf".to_string()
+        )]
+    );
+    assert_eq!(rows(&ex, "tri"), triangles(e1, e2, e3));
+}

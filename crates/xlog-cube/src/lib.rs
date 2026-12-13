@@ -169,6 +169,10 @@ pub enum Refusal {
     JoinKey,
     /// A relation the plan reads that is not a binary relation in the cube.
     NotBinary(Label),
+    /// A join or recipe body names a relation wider than two columns. A
+    /// recipe leaf is a two-column cube relation, so such a body does not
+    /// flatten; a single-relation body over a wide head reads it directly.
+    WideAtom,
     /// A one-column atom joined into a body whose relation is no cube set:
     /// a recursive member, or a head that was not routed.
     NotASet(Label),
@@ -214,6 +218,9 @@ impl fmt::Display for Refusal {
             Refusal::OutputColumn => write!(f, "computed or out-of-range output column"),
             Refusal::JoinKey => write!(f, "join key outside its input"),
             Refusal::NotBinary(l) => write!(f, "label {l} is not a binary relation in the cube"),
+            Refusal::WideAtom => {
+                write!(f, "a body atom wider than two columns is not a recipe leaf")
+            }
             Refusal::NotASet(l) => write!(f, "label {l} is a one-column atom with no cube set"),
             Refusal::Unregistered(r) => write!(f, "unregistered {r:?}"),
             Refusal::Behaviour(w) => write!(f, "XLOG word {:#010x}/{}", w.lens, w.word),
@@ -1260,10 +1267,15 @@ impl CubeExecutor {
         }
         match body {
             RirNode::Scan { .. } | RirNode::Filter { .. } => self.single(store, resolve, body),
-            // Two columns of a wide relation: run its recipes.
+            // Two columns of a wide relation kept as recipes: run them. A
+            // wide head with no recipes, or a projection keeping another
+            // number of columns, reads the head's n-ary relation below.
             RirNode::Project { input, columns }
-                if matches!(input.as_ref(), RirNode::Scan { rel }
-                    if self.label(*rel).is_ok_and(|l| store.recipes.contains_key(&l))) =>
+                if columns.len() == 2
+                    && matches!(input.as_ref(), RirNode::Scan { rel }
+                    if self.label(*rel).is_ok_and(|l| {
+                        store.recipes.get(&l).is_some_and(Option::is_some)
+                    })) =>
             {
                 let RirNode::Scan { rel } = input.as_ref() else {
                     unreachable!("matched above")
@@ -1827,6 +1839,7 @@ type Body = (
 fn flatten_body(body: &RirNode, arity: &Arity<'_>) -> Result<Body, Refusal> {
     match body {
         // One atom: its two columns are two variables.
+        RirNode::Scan { rel } if arity(*rel) > 2 => Err(Refusal::WideAtom),
         RirNode::Scan { rel } => Ok((vec![*rel], vec![0, 1], Vec::new(), vec![0, 1], vec![2])),
         RirNode::Project { input, columns } if matches!(input.as_ref(), RirNode::Scan { .. }) => {
             let (leaves, class, columns, widths) = flatten(input, columns, arity)?;
@@ -1944,6 +1957,9 @@ fn flatten(input: &RirNode, columns: &[ProjectExpr], arity: &Arity<'_>) -> Resul
             RirNode::Scan { rel } => {
                 // Only a one-column leaf is narrower; every other leaf keeps
                 // the two columns it was always flattened with.
+                if arity(*rel) > 2 {
+                    return Err(Refusal::WideAtom);
+                }
                 let w = if arity(*rel) == 1 { 1 } else { 2 };
                 leaves.push(*rel);
                 widths.push(w);
