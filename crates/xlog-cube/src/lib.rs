@@ -61,6 +61,13 @@
 //! ORs their demanded projections on the planes, decoding once; the wide
 //! head's rows are never read back.
 //!
+//! A wide head that is not kept as recipes (a member of a recursive SCC, or a
+//! head with a rule that did not flatten) is held as a cube n-ary relation:
+//! one coordinate lane per column at one row ordinal (`Cube::add_nary_relation`).
+//! Each round of a recursive SCC adds its delta and full relations that way,
+//! as it adds binary ones, and a single-relation body over it reads the rows
+//! back by `Cube::materialize_nary`, its filter applied at the edge.
+//!
 //! What is still built as rows, and why. [`CubeExecutor::execute_plan`] has
 //! no demand set: every head is produced into the executor and any of them
 //! can be read afterwards with [`CubeExecutor::relation`]. So a wide head's
@@ -162,6 +169,10 @@ pub enum Refusal {
     JoinKey,
     /// A relation the plan reads that is not a binary relation in the cube.
     NotBinary(Label),
+    /// A join or recipe body names a relation wider than two columns. A
+    /// recipe leaf is a two-column cube relation, so such a body does not
+    /// flatten; a single-relation body over a wide head reads it directly.
+    WideAtom,
     /// A one-column atom joined into a body whose relation is no cube set:
     /// a recursive member, or a head that was not routed.
     NotASet(Label),
@@ -207,6 +218,9 @@ impl fmt::Display for Refusal {
             Refusal::OutputColumn => write!(f, "computed or out-of-range output column"),
             Refusal::JoinKey => write!(f, "join key outside its input"),
             Refusal::NotBinary(l) => write!(f, "label {l} is not a binary relation in the cube"),
+            Refusal::WideAtom => {
+                write!(f, "a body atom wider than two columns is not a recipe leaf")
+            }
             Refusal::NotASet(l) => write!(f, "label {l} is a one-column atom with no cube set"),
             Refusal::Unregistered(r) => write!(f, "unregistered {r:?}"),
             Refusal::Behaviour(w) => write!(f, "XLOG word {:#010x}/{}", w.lens, w.word),
@@ -334,7 +348,15 @@ struct Store {
     exprs: HashMap<Label, SetExpr>,
     /// Every relation's arity, as the plan's lowering assigned it.
     arity: HashMap<RelId, usize>,
+    /// The arity of every head wider than two, by label: such a head is held
+    /// as a cube n-ary relation (`Store::add_head`).
+    wide: HashMap<Label, usize>,
 }
+
+/// The tag on a cube id that names an n-ary relation (`Cube::add_nary_relation`)
+/// rather than a binary one: the two id spaces are separate in the cube, and
+/// one map of labels to ids holds both.
+const WIDE: u32 = 1 << 31;
 
 /// A conjunctive body over cube relations: atoms, the variable count, the
 /// distinctness pairs, and the variable each head column reads.
@@ -355,6 +377,28 @@ impl Store {
             return Ok(None);
         };
         Ok(Some(self.cube.add_relation(&self.table, &pairs)?))
+    }
+
+    /// Add a head's rows: a head wider than two as an n-ary relation (its id
+    /// tagged [`WIDE`]), any other as [`Store::add`].
+    fn add_head(&mut self, l: Label, rows: &Rows) -> Result<Option<u32>, CubeRefusal> {
+        match self.wide.get(&l) {
+            Some(&k) => {
+                let refs: Vec<&[u32]> = rows.iter().map(Vec::as_slice).collect();
+                let id = self.cube.add_nary_relation(&self.table, k, &refs)?;
+                Ok(Some(WIDE | id))
+            }
+            None => self.add(rows),
+        }
+    }
+
+    /// The width of the relation an id names.
+    fn width(&self, id: u32) -> Result<usize, CubeRefusal> {
+        if id & WIDE == 0 {
+            Ok(2)
+        } else {
+            self.cube.nary_arity(id & !WIDE)
+        }
     }
 }
 
@@ -670,6 +714,12 @@ impl CubeExecutor {
             deferred: HashMap::new(),
             exprs: HashMap::new(),
             arity: plan.rel_arities.clone(),
+            wide: plan
+                .rel_arities
+                .iter()
+                .filter(|&(_, &k)| k > 2)
+                .filter_map(|(rel, &k)| self.labels.get(rel).map(|l| (*l, k)))
+                .collect(),
         };
         let mut reingested: Vec<(Label, String)> = Vec::new();
         // One-column relations: stored sets, and the expressions of the
@@ -826,7 +876,9 @@ impl CubeExecutor {
                         };
                         if let Some(list) = recipes {
                             store.deferred.insert(head, list);
-                        } else if let Some(id) = store.add(&rows).map_err(PlanRefusal::Cube)? {
+                        } else if let Some(id) =
+                            store.add_head(head, &rows).map_err(PlanRefusal::Cube)?
+                        {
                             current.insert(head, id);
                         }
                         if !undecoded.contains(&head) {
@@ -1144,7 +1196,7 @@ impl CubeExecutor {
                     .extend(new.iter().cloned());
                 let add = |store: &mut Store, rows: &Rows| {
                     store
-                        .add(rows)
+                        .add_head(*m, rows)
                         .map_err(Refusal::Cube)?
                         .ok_or(Refusal::NotBinary(*m))
                 };
@@ -1215,10 +1267,15 @@ impl CubeExecutor {
         }
         match body {
             RirNode::Scan { .. } | RirNode::Filter { .. } => self.single(store, resolve, body),
-            // Two columns of a wide relation: run its recipes.
+            // Two columns of a wide relation kept as recipes: run them. A
+            // wide head with no recipes, or a projection keeping another
+            // number of columns, reads the head's n-ary relation below.
             RirNode::Project { input, columns }
-                if matches!(input.as_ref(), RirNode::Scan { rel }
-                    if self.label(*rel).is_ok_and(|l| store.recipes.contains_key(&l))) =>
+                if columns.len() == 2
+                    && matches!(input.as_ref(), RirNode::Scan { rel }
+                    if self.label(*rel).is_ok_and(|l| {
+                        store.recipes.get(&l).is_some_and(Option::is_some)
+                    })) =>
             {
                 let RirNode::Scan { rel } = input.as_ref() else {
                     unreachable!("matched above")
@@ -1239,10 +1296,22 @@ impl CubeExecutor {
                     RirNode::Scan { .. } | RirNode::Filter { .. }
                 ) =>
             {
+                // The projected relation's width: two, or an n-ary head's.
+                let scanned = match input.as_ref() {
+                    RirNode::Filter { input, .. } => input.as_ref(),
+                    other => other,
+                };
+                let width = match scanned {
+                    RirNode::Scan { rel } => {
+                        let id = resolve(self.label(*rel)?, 0)?;
+                        store.width(id).map_err(Refusal::Cube)?
+                    }
+                    _ => 2,
+                };
                 let cols = columns
                     .iter()
                     .map(|c| match c {
-                        ProjectExpr::Column(i) if *i < 2 => Ok(*i),
+                        ProjectExpr::Column(i) if *i < width => Ok(*i),
                         _ => Err(Refusal::OutputColumn),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -1325,10 +1394,25 @@ impl CubeExecutor {
             },
             other => return Err(Refusal::Body(kind(other))),
         };
-        if !keep.in_binary() {
+        let id = resolve(self.label(rel)?, 0)?;
+        if id & WIDE != 0 {
+            // An n-ary relation: its rows, filtered at the edge.
+            let width = store.width(id).map_err(Refusal::Cube)?;
+            if !keep.in_width(width) {
+                return Err(Refusal::FilterColumn);
+            }
+            return Ok(store
+                .cube
+                .materialize_nary(&store.table, id & !WIDE)
+                .map_err(Refusal::Cube)?
+                .into_iter()
+                .map(|row| row.into_iter().map(|g| g as u32).collect::<Vec<u32>>())
+                .filter(|row| keep.holds(row))
+                .collect());
+        }
+        if !keep.in_width(2) {
             return Err(Refusal::FilterColumn);
         }
-        let id = resolve(self.label(rel)?, 0)?;
         let scan = store.cube.scan(id).map_err(Refusal::Cube)?;
         let view = match keep {
             Keep::Const(col, v) => store
@@ -1755,6 +1839,7 @@ type Body = (
 fn flatten_body(body: &RirNode, arity: &Arity<'_>) -> Result<Body, Refusal> {
     match body {
         // One atom: its two columns are two variables.
+        RirNode::Scan { rel } if arity(*rel) > 2 => Err(Refusal::WideAtom),
         RirNode::Scan { rel } => Ok((vec![*rel], vec![0, 1], Vec::new(), vec![0, 1], vec![2])),
         RirNode::Project { input, columns } if matches!(input.as_ref(), RirNode::Scan { .. }) => {
             let (leaves, class, columns, widths) = flatten(input, columns, arity)?;
@@ -1872,6 +1957,9 @@ fn flatten(input: &RirNode, columns: &[ProjectExpr], arity: &Arity<'_>) -> Resul
             RirNode::Scan { rel } => {
                 // Only a one-column leaf is narrower; every other leaf keeps
                 // the two columns it was always flattened with.
+                if arity(*rel) > 2 {
+                    return Err(Refusal::WideAtom);
+                }
                 let w = if arity(*rel) == 1 { 1 } else { 2 };
                 leaves.push(*rel);
                 widths.push(w);
@@ -1944,11 +2032,12 @@ enum Keep {
 }
 
 impl Keep {
-    fn in_binary(self) -> bool {
+    /// Whether every column the filter reads is one of `width`.
+    fn in_width(self, width: usize) -> bool {
         match self {
             Keep::All => true,
-            Keep::Const(c, _) => c < 2,
-            Keep::Diagonal(a, b) => a < 2 && b < 2,
+            Keep::Const(c, _) => c < width,
+            Keep::Diagonal(a, b) => a < width && b < width,
         }
     }
 
