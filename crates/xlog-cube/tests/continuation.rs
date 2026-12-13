@@ -209,3 +209,101 @@ fn a_transitive_closure_continues_in_presence() {
     assert!(report.routed.is_empty(), "{:?}", report.routed);
     assert_eq!(report.continued, vec!["path".to_string()]);
 }
+
+/// Runs `src` twice over the same inputs: as given, and with an empty
+/// relation put for `member`, which sends the SCC to the row loop. Returns
+/// both reports.
+fn both_paths(
+    src: &str,
+    member: &str,
+    pairs: &[(&str, &[(u32, u32)])],
+) -> ((CubeExecutor, Report), (CubeExecutor, Report)) {
+    let none: &[(u32, u32)] = &[];
+    let mut forced: Vec<(&str, &[(u32, u32)])> = pairs.to_vec();
+    forced.push((member, none));
+    (run(src, pairs), run(src, &forced))
+}
+
+fn refusals(r: &Report) -> BTreeSet<(String, String)> {
+    r.refused.iter().cloned().collect()
+}
+
+const WIDE_INPUTS: [(&str, &[(u32, u32)]); 3] = [
+    ("e1_seed", &[(1, 2)]),
+    ("e2", &[(2, 3), (3, 4)]),
+    ("e3", &[(1, 3), (1, 4)]),
+];
+
+/// FAILS IF: a wide member whose head drops a body variable is run by the
+/// continuation instead of being refused as the row loop refuses it.
+#[test]
+fn a_wide_head_dropping_a_variable_is_refused_as_the_row_loop_refuses_it() {
+    // `w` keeps X and Z but drops Y.
+    let src = r#"
+        pred e1_seed(u32, u32).
+        pred e1(u32, u32).
+        pred e2(u32, u32).
+        pred e3(u32, u32).
+        pred w(u32, u32, u32).
+        e1(X, Y) :- e1_seed(X, Y).
+        e1(X, Z) :- w(X, Z, Q).
+        w(X, Z, Q) :- e1(X, Y), e2(Y, Z), e3(X, Q).
+    "#;
+    let ((_, cont), (_, rows)) = both_paths(src, "e1", &WIDE_INPUTS);
+    assert!(rows.continued.is_empty());
+    assert!(
+        rows.refused
+            .iter()
+            .any(|(_, why)| why.contains("wide head keeping only some")),
+        "the row loop refuses the existential head: {:?}",
+        rows.refused
+    );
+    assert!(
+        cont.continued.is_empty(),
+        "the continuation must not admit it"
+    );
+    assert_eq!(refusals(&cont), refusals(&rows));
+}
+
+/// FAILS IF: a wide member whose head repeats a body variable is run by the
+/// continuation instead of being refused as the row loop refuses it.
+#[test]
+fn a_wide_head_repeating_a_variable_is_refused_as_the_row_loop_refuses_it() {
+    // `w` names Y twice; every body variable (X, Y) is still named, so only
+    // the repetition is at stake.
+    let src = r#"
+        pred e1_seed(u32, u32).
+        pred e1(u32, u32).
+        pred e2(u32, u32).
+        pred e3(u32, u32).
+        pred w(u32, u32, u32).
+        e1(X, Y) :- e1_seed(X, Y).
+        e1(X, Y) :- w(X, Y, Q).
+        w(X, Y, Y) :- e1(X, Y), e3(X, Y).
+    "#;
+    let ((_, cont), (_, rows)) = both_paths(src, "e1", &WIDE_INPUTS);
+    assert!(
+        cont.continued.is_empty(),
+        "the continuation must not admit it"
+    );
+    assert_eq!(refusals(&cont), refusals(&rows));
+    assert!(
+        !rows.refused.is_empty(),
+        "the row loop refuses it: {:?}",
+        rows.refused
+    );
+}
+
+/// FAILS IF: tightening the wide-head admission also turns away the shapes
+/// it must keep: a wide head that keeps every variable, and a binary member
+/// projecting two columns of it.
+#[test]
+fn a_wide_head_keeping_every_variable_is_still_continued() {
+    let ((cont_ex, cont), (loop_ex, row_loop)) =
+        both_paths(LINEAR_REC_TRIANGLE, "e1", &WIDE_INPUTS);
+    assert_eq!(cont.continued, vec!["e1".to_string()]);
+    assert!(cont.refused.is_empty() && row_loop.refused.is_empty());
+    for name in ["e1", "tri"] {
+        assert_eq!(rows(&cont_ex, name), rows(&loop_ex, name), "{name}");
+    }
+}

@@ -12,7 +12,8 @@
 //! number of wide members, no rows put for any member, where
 //!
 //! - every wide member's rules flatten to conjunctive bodies over cube
-//!   relations and `b`;
+//!   relations and `b`, each with a head that names every body variable
+//!   exactly once (the contract `run_recipe` holds for wide heads);
 //! - every rule for `b` either reads no member (a seed rule), reads two
 //!   columns of one wide member (`Project { Scan(w), [i, j] }`), or flattens
 //!   to a conjunctive body over cube relations and `b`.
@@ -101,6 +102,14 @@ impl CubeExecutor {
                 continue;
             }
             let rs = self.recipes(store, &resolve, body).ok()?;
+            // A wide member's rows are its recipes' witnesses projected to its
+            // columns, which is lawful only when the head keeps every body
+            // variable once. `run_recipe` refuses any other wide head; so the
+            // SCC is not admitted here, and the row loop refuses it there.
+            // Declining is decided before anything runs or is added.
+            if !rs.iter().all(Recipe::keeps_each_variable_once) {
+                return None;
+            }
             wide.entry(*head).or_default().extend(rs);
         }
         let mut seeds = Vec::new();
