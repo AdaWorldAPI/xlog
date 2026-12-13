@@ -314,12 +314,11 @@ struct Side {
     bound: Option<(usize, u32)>,
 }
 
-/// The cube, its map table, and the rows of every relation added to it. A
-/// single-relation body reads those rows; every other body runs on the cube.
+/// The cube and its map table: the one population every body reads. A
+/// single-relation body reads it through `Cube::materialize_view`.
 struct Store {
     cube: Cube,
     table: MapTable,
-    rows: HashMap<u32, Rows>,
     /// Wide heads kept as recipes: one per rule. A reader projecting two
     /// columns of a wide head runs the recipes, never its rows. A head with
     /// a rule that did not flatten maps to `None`.
@@ -355,9 +354,7 @@ impl Store {
         let Some(pairs) = binary(rows) else {
             return Ok(None);
         };
-        let id = self.cube.add_relation(&self.table, &pairs)?;
-        self.rows.insert(id, rows.clone());
-        Ok(Some(id))
+        Ok(Some(self.cube.add_relation(&self.table, &pairs)?))
     }
 }
 
@@ -668,11 +665,6 @@ impl CubeExecutor {
         let mut store = Store {
             cube,
             table,
-            rows: base
-                .iter()
-                .enumerate()
-                .map(|(i, (_, r))| (i as u32, pairs_to_rows(r)))
-                .collect(),
             recipes: HashMap::new(),
             binary: HashMap::new(),
             deferred: HashMap::new(),
@@ -1308,11 +1300,13 @@ impl CubeExecutor {
     }
 
     /// A single relation's rows, optionally restricted by `col == const`:
-    /// read from the rows recorded for that cube relation. No join, so no
-    /// cube program runs.
+    /// a cube scan (bound for a constant), read in place by
+    /// `Cube::materialize_view`. No second copy of the relation exists.
+    /// `col == col` keeps the decoded cells whose columns agree: the cube
+    /// has no diagonal view yet.
     fn single(
         &self,
-        store: &Store,
+        store: &mut Store,
         resolve: &Resolve<'_>,
         node: &RirNode,
     ) -> Result<Vec<Vec<u32>>, Refusal> {
@@ -1335,10 +1329,21 @@ impl CubeExecutor {
             return Err(Refusal::FilterColumn);
         }
         let id = resolve(self.label(rel)?, 0)?;
-        Ok(store.rows[&id]
-            .iter()
+        let scan = store.cube.scan(id).map_err(Refusal::Cube)?;
+        let view = match keep {
+            Keep::Const(col, v) => store
+                .cube
+                .bind(&store.table, scan, col as u8, v)
+                .map_err(Refusal::Cube)?,
+            Keep::All | Keep::Diagonal(..) => scan,
+        };
+        Ok(store
+            .cube
+            .materialize_view(&store.table, view)
+            .map_err(Refusal::Cube)?
+            .into_iter()
+            .map(|(a, b)| vec![a as u32, b as u32])
             .filter(|row| keep.holds(row))
-            .cloned()
             .collect())
     }
 
