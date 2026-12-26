@@ -495,7 +495,13 @@ impl Recipe {
             return None;
         }
         let sets = self.restrict.iter().map(|r| r.set.clone());
-        sets.reduce(SetExpr::and)
+        let set = sets.reduce(SetExpr::and)?;
+        // The one variable can only be asked to differ from itself.
+        Some(if self.distinct.is_empty() {
+            set
+        } else {
+            SetExpr::and_not(set.clone(), set)
+        })
     }
 
     /// Whether the head names every body variable the others do not imply:
