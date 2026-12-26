@@ -146,7 +146,7 @@ fn compose(columns: &[ProjectExpr], inner: &[ProjectExpr]) -> Option<Vec<Project
 }
 
 /// `node` under `columns`, with a projection of a projection made one.
-fn project(node: RirNode, columns: Vec<ProjectExpr>) -> RirNode {
+pub(crate) fn project(node: RirNode, columns: Vec<ProjectExpr>) -> RirNode {
     if let RirNode::Project {
         input,
         columns: inner,
@@ -364,6 +364,7 @@ impl CubeExecutor {
                 return self.has_row(store, current, *rel, &cs);
             }
         }
+        self.prepare_negated(store, current, &BTreeSet::new(), node)?;
         // A conjunctive body: its projection to the two variables of one atom
         // has a pair exactly when the body has a witness.
         let resolve = |l: Label, _: usize| crate::lookup(current, l);
