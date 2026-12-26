@@ -123,7 +123,7 @@
 //! with only some of its rules applied.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use lance_graph_contract::codebook::Codebook;
@@ -352,16 +352,14 @@ pub enum PlanRefusal {
 pub struct CubeExecutor {
     /// XLOG's `RelId` -> name pairing, as registered. Read only at intake.
     registered: Lane<RelId, String>,
-    base: BTreeMap<String, Vec<(u32, u32)>>,
-    /// One-column relations given ids ([`Self::put_set`]).
-    sets: BTreeMap<String, Vec<u32>>,
-    /// Relations of more than two columns given rows ([`Self::put_rows`]):
-    /// their width and their distinct rows.
-    wide: BTreeMap<String, (usize, Rows)>,
+    /// What the host put, in the order the names were first used. A name is
+    /// resolved to its position when something is put, and to its label by
+    /// [`Self::intern`]; running a plan reads [`Self::given`].
+    host: Vec<(String, Given)>,
+    /// Label -> position in `host`.
+    host_at: Lane<Label, usize>,
     /// Registered wide relations nobody supplied: empty, at intake.
     empty_wide: Lane<Label, usize>,
-    /// Zero-column relations a host stated ([`Self::put_truth`]).
-    truths: BTreeMap<String, bool>,
     /// Registered one-column relations nobody supplied: empty, at intake.
     empty_sets: Labels,
     /// The program's data relations, interned at intake.
@@ -377,6 +375,28 @@ pub struct CubeExecutor {
     demand: Demand,
 }
 
+/// What a host put for one relation. Each kind of `put` replaces its own.
+#[derive(Debug, Default)]
+struct Given {
+    /// Two columns ([`CubeExecutor::put_relation`]).
+    pairs: Option<Vec<(u32, u32)>>,
+    /// One column ([`CubeExecutor::put_set`]).
+    set: Option<Vec<u32>>,
+    /// More than two columns ([`CubeExecutor::put_rows`]): the width and the
+    /// distinct rows.
+    wide: Option<(usize, Rows)>,
+    /// No column ([`CubeExecutor::put_truth`]).
+    truth: Option<bool>,
+}
+
+/// A relation the host put nothing for.
+static NOT_GIVEN: Given = Given {
+    pairs: None,
+    set: None,
+    wide: None,
+    truth: None,
+};
+
 /// Which heads [`CubeExecutor::execute_plan`] decodes.
 #[derive(Clone, Debug, Default)]
 enum Demand {
@@ -384,15 +404,15 @@ enum Demand {
     #[default]
     All,
     /// The heads the caller named.
-    Named(BTreeSet<String>),
+    Named(Vec<String>),
     /// The heads of the plan's generated query rules
     /// (`ExecutionPlan::generated_query_rules`).
     Queries,
     /// [`Demand::Queries`] plus the predicates a magic-set rewrite adorned,
     /// checked against the plan with the magic predicates it generated.
     Magic {
-        adorned: BTreeSet<String>,
-        generated: BTreeSet<String>,
+        adorned: Vec<String>,
+        generated: Vec<String>,
     },
 }
 
@@ -660,17 +680,34 @@ impl CubeExecutor {
         self.registered.put(rel, name.to_string());
     }
 
+    /// The slot `name` puts into: the one place a host's name is resolved.
+    fn put(&mut self, name: &str) -> &mut Given {
+        let at = self.host.iter().position(|(n, _)| n == name);
+        let at = at.unwrap_or_else(|| {
+            self.host.push((name.to_string(), Given::default()));
+            self.host.len() - 1
+        });
+        &mut self.host[at].1
+    }
+
+    /// What the host put for `l`.
+    fn given(&self, l: Label) -> &Given {
+        self.host_at
+            .get(l)
+            .map_or(&NOT_GIVEN, |&at| &self.host[at].1)
+    }
+
     /// As `Executor::put_relation`, for a binary `u32` relation given as
     /// rows.
     pub fn put_relation(&mut self, name: &str, rows: &[(u32, u32)]) {
-        self.base.insert(name.to_string(), rows.to_vec());
+        self.put(name).pairs = Some(rows.to_vec());
     }
 
     /// A one-column `u32` relation, given as its ids. It is stored in the
     /// cube as a set, and the rules reading it are routed as set expressions
     /// when their shape allows (see the `sets` module).
     pub fn put_set(&mut self, name: &str, ids: &[u32]) {
-        self.sets.insert(name.to_string(), ids.to_vec());
+        self.put(name).set = Some(ids.to_vec());
     }
 
     /// A relation of `width` columns, more than two, given as rows. A repeated
@@ -678,13 +715,13 @@ impl CubeExecutor {
     /// another width than the plan's ([`PlanRefusal::RowWidth`]).
     pub fn put_rows(&mut self, name: &str, width: usize, rows: &[&[u32]]) {
         let rows = rows.iter().map(|r| r.to_vec()).collect();
-        self.wide.insert(name.to_string(), (width, rows));
+        self.put(name).wide = Some((width, rows));
     }
 
     /// A zero-column relation: whether it holds. One nobody states and no
     /// rule derives does not hold, as any relation with no rows is empty.
     pub fn put_truth(&mut self, name: &str, holds: bool) {
-        self.truths.insert(name.to_string(), holds);
+        self.put(name).truth = Some(holds);
     }
 
     /// The codebook label of a data relation, after [`Self::execute_plan`]
@@ -733,7 +770,7 @@ impl CubeExecutor {
                     .iter()
                     .map(|a| a.split_once('/').map_or(a.as_str(), |(p, _)| p).to_string())
                     .collect(),
-                generated: report.generated_predicates.iter().cloned().collect(),
+                generated: report.generated_predicates.clone(),
             }
         } else {
             Demand::Queries
@@ -754,47 +791,41 @@ impl CubeExecutor {
         if rewrite.report.status != MagicSetStatus::Applied {
             return;
         }
-        let generated: BTreeSet<&str> = rewrite
-            .report
-            .generated_predicates
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let generated = &rewrite.report.generated_predicates;
         // One bound argument is a set; two are a relation, so the bound pair
         // stays correlated (`magic(1, 3)`, `magic(4, 5)` never admits (1, 5)).
-        let mut sets: BTreeMap<String, Vec<u32>> = BTreeMap::new();
-        let mut pairs: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
+        // The seeds of one predicate are put together, replacing what was put
+        // for it before.
+        let mut sets: Vec<(&str, Vec<u32>)> = Vec::new();
+        let mut pairs: Vec<(&str, Vec<(u32, u32)>)> = Vec::new();
         let id = |t: &xlog_logic::Term| match t {
             xlog_logic::Term::Integer(i) => u32::try_from(*i).ok(),
             _ => None,
         };
         for rule in &rewrite.program.rules {
             let head = &rule.head;
-            if !rule.body.is_empty() || !generated.contains(head.predicate.as_str()) {
+            if !rule.body.is_empty() || !generated.contains(&head.predicate) {
                 continue;
             }
             match &head.terms[..] {
                 [a] => {
                     if let Some(a) = id(a) {
-                        sets.entry(head.predicate.clone()).or_default().push(a);
+                        together(&mut sets, &head.predicate, a);
                     }
                 }
                 [a, b] => {
                     if let (Some(a), Some(b)) = (id(a), id(b)) {
-                        pairs
-                            .entry(head.predicate.clone())
-                            .or_default()
-                            .push((a, b));
+                        together(&mut pairs, &head.predicate, (a, b));
                     }
                 }
                 _ => {}
             }
         }
         for (name, ids) in sets {
-            self.put_set(&name, &ids);
+            self.put_set(name, &ids);
         }
         for (name, rows) in pairs {
-            self.put_relation(&name, &rows);
+            self.put_relation(name, &rows);
         }
     }
 
@@ -831,7 +862,8 @@ impl CubeExecutor {
                         .ok_or_else(unrepresentable)?;
                     ids.sort_unstable();
                     ids.dedup();
-                    if let Some(host) = self.sets.get(name) {
+                    let given = self.put(name);
+                    if let Some(host) = &given.set {
                         let mut host = host.clone();
                         host.sort_unstable();
                         host.dedup();
@@ -839,7 +871,7 @@ impl CubeExecutor {
                             return Err(PlanRefusal::MagicSeedConflict(name.clone()));
                         }
                     }
-                    self.sets.insert(name.clone(), ids);
+                    given.set = Some(ids);
                 }
                 2 => {
                     let mut rows = seed
@@ -853,7 +885,8 @@ impl CubeExecutor {
                         .ok_or_else(unrepresentable)?;
                     rows.sort_unstable();
                     rows.dedup();
-                    if let Some(host) = self.base.get(name) {
+                    let given = self.put(name);
+                    if let Some(host) = &given.pairs {
                         let mut host = host.clone();
                         host.sort_unstable();
                         host.dedup();
@@ -861,7 +894,7 @@ impl CubeExecutor {
                             return Err(PlanRefusal::MagicSeedConflict(name.clone()));
                         }
                     }
-                    self.base.insert(name.clone(), rows);
+                    given.pairs = Some(rows);
                 }
                 _ => return Err(unrepresentable()),
             }
@@ -912,19 +945,19 @@ impl CubeExecutor {
         if let Some(rows) = self.vocab.index_of(name).and_then(|l| self.out.get(l)) {
             return Some(rows.iter().cloned().collect());
         }
-        if let Some(ids) = self.sets.get(name) {
-            let rows: BTreeSet<Vec<u32>> = ids.iter().map(|&i| vec![i]).collect();
+        let (_, given) = self.host.iter().find(|(n, _)| n == name)?;
+        if let Some(ids) = &given.set {
+            let rows: Rows = ids.iter().map(|&i| vec![i]).collect();
             return Some(rows.into_iter().collect());
         }
-        if let Some((_, rows)) = self.wide.get(name) {
+        if let Some((_, rows)) = &given.wide {
             return Some(rows.iter().cloned().collect());
         }
-        if let Some(&holds) = self.truths.get(name) {
+        if let Some(holds) = given.truth {
             return Some(truth_rows(holds).into_iter().collect());
         }
-        self.base
-            .get(name)
-            .map(|r| pairs_to_rows(r).into_iter().collect())
+        let pairs = given.pairs.as_ref()?;
+        Some(pairs_to_rows(pairs).into_iter().collect())
     }
 
     /// Run every SCC of every stratum, in order, on one cube.
@@ -936,24 +969,29 @@ impl CubeExecutor {
         // A report from another program is named as such before its seed.
         self.demanded(plan)?;
         let derived = self.heads(plan);
-        let is_derived = |name: &str| self.vocab.index_of(name).is_some_and(|l| derived.has(l));
-        if let Some(r) = plan.magic.relations.iter().find(|r| {
-            !is_derived(&r.name)
-                && !self.sets.contains_key(&r.name)
-                && !self.base.contains_key(&r.name)
-        }) {
+        let supplied = |l: Label| {
+            let given = self.given(l);
+            derived.has(l) || given.set.is_some() || given.pairs.is_some()
+        };
+        if let Some(r) = plan
+            .magic
+            .relations
+            .iter()
+            .find(|r| !self.vocab.index_of(&r.name).is_some_and(supplied))
+        {
             return Err(PlanRefusal::MagicSeedMissing(r.name.clone()));
         }
         // Rows of another width than the plan's would leave the relation empty
         // under another name.
         for (rel, name) in self.registered.iter() {
-            let Some(&k) = plan.rel_arities.get(&rel) else {
+            let (Some(&k), Some(&l)) = (plan.rel_arities.get(&rel), self.labels.get(rel)) else {
                 continue;
             };
-            let wrong = self.truths.contains_key(name) && k != 0
-                || self.sets.contains_key(name) && k != 1
-                || self.base.contains_key(name) && k != 2
-                || self.wide.get(name).is_some_and(|(width, rows)| {
+            let given = self.given(l);
+            let wrong = given.truth.is_some() && k != 0
+                || given.set.is_some() && k != 1
+                || given.pairs.is_some() && k != 2
+                || given.wide.as_ref().is_some_and(|(width, rows)| {
                     *width != k || k <= 2 || rows.iter().any(|r| r.len() != k)
                 });
             if wrong {
@@ -978,21 +1016,24 @@ impl CubeExecutor {
             }
         }
         let none: &[(u32, u32)] = &[];
-        let base: Vec<(Label, &[(u32, u32)])> = self
-            .base
-            .iter()
-            .filter_map(|(n, r)| Some((self.vocab.index_of(n)?, r.as_slice())))
+        let host = || self.host_at.keys().map(|l| (l, self.given(l)));
+        let base: Vec<(Label, &[(u32, u32)])> = host()
+            .filter_map(|(l, given)| Some((l, given.pairs.as_deref()?)))
             .chain(self.empty.iter().map(|l| (l, none)))
             .collect();
         let rels: Vec<&[(u32, u32)]> = base.iter().map(|(_, r)| *r).collect();
-        let mut ids: Vec<u64> =
-            rels.iter()
-                .flat_map(|r| r.iter().flat_map(|&(a, b)| [u64::from(a), u64::from(b)]))
-                .chain(self.sets.values().flatten().map(|&i| u64::from(i)))
-                .chain(self.wide.values().flat_map(|(_, rows)| {
-                    rows.iter().flat_map(|r| r.iter().map(|&i| u64::from(i)))
-                }))
-                .collect();
+        let mut ids: Vec<u64> = rels
+            .iter()
+            .flat_map(|r| r.iter().flat_map(|&(a, b)| [u64::from(a), u64::from(b)]))
+            .chain(host().flat_map(|(_, g)| g.set.iter().flatten().map(|&i| u64::from(i))))
+            .chain(
+                host()
+                    .filter_map(|(_, g)| g.wide.as_ref())
+                    .flat_map(|(_, rows)| {
+                        rows.iter().flat_map(|r| r.iter().map(|&i| u64::from(i)))
+                    }),
+            )
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         if !joined.is_empty() {
@@ -1046,10 +1087,7 @@ impl CubeExecutor {
         // One-column relations: stored sets, and the expressions of the
         // heads routed so far (`store.exprs`).
         let no_ids: Vec<u32> = Vec::new();
-        let given = self
-            .sets
-            .iter()
-            .filter_map(|(name, ids)| Some((self.vocab.index_of(name)?, ids)));
+        let given = host().filter_map(|(l, given)| Some((l, given.set.as_ref()?)));
         for (l, ids) in given.chain(self.empty_sets.iter().map(|l| (l, &no_ids))) {
             let id = store
                 .cube
@@ -1073,9 +1111,8 @@ impl CubeExecutor {
         // Zero-column relations: stated, or false when no rule derives them.
         // A derived one gets its truth when its component ran.
         for (l, _) in store.columns.iter().filter(|(_, &k)| k == 0) {
-            let name = self.vocab.label(l).unwrap_or_default();
-            match self.truths.get(name) {
-                Some(&holds) => store.truths.put(l, holds),
+            match self.given(l).truth {
+                Some(holds) => store.truths.put(l, holds),
                 None if !derived.has(l) => store.truths.put(l, false),
                 None => {}
             }
@@ -1090,10 +1127,10 @@ impl CubeExecutor {
             .collect();
         // Wide base relations: the rows given, or none.
         let no_rows = Rows::new();
-        let given = self
-            .wide
-            .iter()
-            .filter_map(|(n, (k, rows))| Some((self.vocab.index_of(n)?, *k, rows)));
+        let given = host().filter_map(|(l, given)| {
+            let (k, rows) = given.wide.as_ref()?;
+            Some((l, *k, rows))
+        });
         let unsupplied = self.empty_wide.iter().map(|(l, &k)| (l, k, &no_rows));
         for (l, k, rows) in given.chain(unsupplied).filter(|&(l, ..)| !derived.has(l)) {
             store.wide.put(l, k);
@@ -1110,10 +1147,7 @@ impl CubeExecutor {
                 .iter()
                 .filter(|scc| !scc.recursive)
                 .flat_map(|scc| scc.rules.iter().map(|(h, _)| *h))
-                .filter(|&h| {
-                    let name = self.vocab.label(h).unwrap_or_default();
-                    !d.has(h) && !self.base.contains_key(name)
-                })
+                .filter(|&h| !d.has(h) && self.given(h).pairs.is_none())
                 .collect(),
         };
         let mut undecoded = Labels::default();
@@ -1148,11 +1182,11 @@ impl CubeExecutor {
                 .members
                 .iter()
                 .filter_map(|m| {
-                    let name = self.vocab.label(m)?;
-                    let rows = match (self.sets.get(name), self.wide.get(name)) {
+                    let given = self.given(m);
+                    let rows = match (&given.set, &given.wide) {
                         (Some(ids), _) => ids.iter().map(|&i| vec![i]).collect(),
                         (None, Some((_, rows))) => rows.clone(),
-                        (None, None) => pairs_to_rows(self.base.get(name)?),
+                        (None, None) => pairs_to_rows(given.pairs.as_ref()?),
                     };
                     Some((m, rows))
                 })
@@ -1430,14 +1464,8 @@ impl CubeExecutor {
             .flatten()
             .map(|r| &r.head)
             .filter(|h| word_of(h).is_none());
-        let names = self
-            .base
-            .keys()
-            .chain(self.sets.keys())
-            .chain(self.truths.keys())
-            .chain(self.wide.keys())
-            .chain(registered.iter().map(|(_, n)| *n))
-            .chain(heads);
+        let host = self.host.iter().map(|(n, _)| n);
+        let names = host.chain(registered.iter().map(|(_, n)| *n)).chain(heads);
         for name in names {
             vocab.intern(name).ok_or(PlanRefusal::Vocabulary)?;
         }
@@ -1450,6 +1478,10 @@ impl CubeExecutor {
             .flatten()
             .filter_map(|r| label(&r.head))
             .collect();
+        let host = self.host.iter().enumerate();
+        self.host_at = host
+            .filter_map(|(at, (n, _))| Some((label(n)?, at)))
+            .collect();
         self.empty = Labels::default();
         self.empty_sets = Labels::default();
         self.empty_wide = Lane::default();
@@ -1457,14 +1489,16 @@ impl CubeExecutor {
             let (Some(l), Some(&k)) = (label(name), plan.rel_arities.get(&rel)) else {
                 continue;
             };
-            let pairs = self.base.contains_key(name);
+            let given = self.given(l);
+            let (pairs, set) = (given.pairs.is_some(), given.set.is_some());
+            let wide = given.wide.is_some();
             match k {
                 0 => {}
-                1 if !derived.has(l) && !self.sets.contains_key(name) && !pairs => {
+                1 if !derived.has(l) && !set && !pairs => {
                     self.empty_sets.put(l);
                 }
                 2 if !pairs => self.empty.put(l),
-                k if k > 2 && !derived.has(l) && !self.wide.contains_key(name) => {
+                k if k > 2 && !derived.has(l) && !wide => {
                     self.empty_wide.put(l, k);
                 }
                 _ => {}
@@ -2819,6 +2853,14 @@ fn filter_constants(n: &RirNode, out: &mut Vec<u32>) {
             filter_constants(fallback, out);
         }
         _ => {}
+    }
+}
+
+/// Add `row` to what `seeds` holds for `name`.
+fn together<'a, T>(seeds: &mut Vec<(&'a str, Vec<T>)>, name: &'a str, row: T) {
+    match seeds.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, rows)) => rows.push(row),
+        None => seeds.push((name, vec![row])),
     }
 }
 
