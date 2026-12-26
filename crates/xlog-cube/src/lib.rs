@@ -77,6 +77,10 @@
 //! at most two free variables each (the `negation` module). A negated member
 //! of the rule's own recursive SCC is refused.
 //!
+//! A head may count (`q(X, count(Y))`, the `count` module) over any of these
+//! bodies, by no key, one or two. A rule may copy or select the rows of a
+//! relation holding counts; any other rule reading it is refused.
+//!
 //! A wide head (arity > 2) is kept as recipes, one per rule, when every rule
 //! flattens to a conjunctive body over cube relations. A rule reading two
 //! columns of it (`Project { Scan(wide), [a, b] }`) runs those recipes and
@@ -119,6 +123,7 @@
 //! reason. A refused rule refuses its whole SCC: a head is never handed back
 //! with only some of its rules applied.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -131,7 +136,7 @@ use lance_graph_xlog::cube::{
     MAX_BODY_VARS,
 };
 use lance_graph_xlog::lens::word_of;
-use xlog_core::RelId;
+use xlog_core::{AggOp, RelId};
 use xlog_ir::{
     CompareOp, CompiledRule, ConstValue, ExecutionPlan, Expr, JoinType, ProjectExpr, RirNode,
 };
@@ -141,6 +146,7 @@ use ground::Grounded;
 use negation::{Negated, Without};
 
 mod continuation;
+mod count;
 mod ground;
 mod negation;
 mod sets;
@@ -252,6 +258,15 @@ pub enum Refusal {
     NegatedMember(Label),
     /// A negated atom with more than two free variables.
     NegatedWidth(usize),
+    /// An aggregate other than `count`.
+    Aggregate(AggOp),
+    /// A count with more than two group keys.
+    GroupKeys(usize),
+    /// A count that does not fit the result's `u32`.
+    CountRange(u64),
+    /// The rule joins or computes on a relation holding counts, which are
+    /// numbers and not ids of the cube.
+    ReadsValue(Label),
     /// The cube refused the body.
     CubeBody(BodyRefusal),
 }
@@ -295,6 +310,12 @@ impl fmt::Display for Refusal {
                 write!(f, "negates label {l}, a member of its own recursive SCC")
             }
             Refusal::NegatedWidth(n) => write!(f, "a negated atom with {n} free variables"),
+            Refusal::Aggregate(op) => write!(f, "aggregate {op:?}"),
+            Refusal::GroupKeys(n) => write!(f, "a count with {n} group keys"),
+            Refusal::CountRange(n) => write!(f, "a count of {n} does not fit u32"),
+            Refusal::ReadsValue(l) => {
+                write!(f, "label {l} holds counts, read other than as rows")
+            }
             Refusal::CubeBody(e) => write!(f, "cube body: {e:?}"),
         }
     }
@@ -460,6 +481,9 @@ struct Store {
     singletons: HashMap<u32, u32>,
     /// The negated atoms prepared so far, by [`negation::key`].
     negated: HashMap<(String, bool), Negated>,
+    /// The relations holding counts, and which of their columns do. Their
+    /// rows never enter the cube.
+    values: HashMap<Label, Vec<bool>>,
     /// Every id of the map as a set, once a negated atom needs it.
     universe: Option<u32>,
 }
@@ -1000,6 +1024,7 @@ impl CubeExecutor {
             by_row: HashMap::new(),
             singletons: HashMap::new(),
             negated: HashMap::new(),
+            values: HashMap::new(),
             universe: None,
         };
         let mut constants = BTreeSet::new();
@@ -1138,15 +1163,25 @@ impl CubeExecutor {
                 })
                 .collect();
             let outcome = loop {
+                let holding: BTreeSet<Label> = store.values.keys().copied().collect();
+                let valued = self.reads_any(scc, &holding);
                 // The atoms with no free variable go first: what is left is
                 // an ordinary SCC, or the truth of a zero-column head.
                 let grounded = match self.reads_any(scc, &refused_heads) {
                     Some(l) => Err(Refusal::ReadsRefused(l)),
+                    None if valued.is_some() => Ok(Grounded::Rules(
+                        scc.rules
+                            .iter()
+                            .map(|&(h, b)| (h, Cow::Borrowed(b)))
+                            .collect(),
+                    )),
                     None => self.ground_scc(&mut store, &current, scc),
                 };
                 let grounded = grounded.and_then(|g| {
-                    if let Grounded::Rules(rules) = &g {
+                    if let (Grounded::Rules(rules), None) = (&g, valued) {
                         for (_, body) in rules {
+                            let counted = count::counted(body).and_then(Result::ok);
+                            let body = counted.as_ref().map_or(body.as_ref(), |c| &c.body);
                             self.prepare_negated(&mut store, &current, &scc.members, body)?;
                         }
                     }
@@ -1174,6 +1209,18 @@ impl CubeExecutor {
                         .iter()
                         .map(|m| (*m, put.get(m).cloned().unwrap_or_default()))
                         .collect())
+                } else if let (Some(l), true) = (valued, scc.recursive) {
+                    Err(Refusal::ReadsValue(l))
+                } else if valued.is_some()
+                    || !scc.recursive && scc.rules.iter().any(|(_, b)| count::counted(b).is_some())
+                {
+                    self.value_scc(&mut store, &current, &scc.rules, &produced, valued)
+                        .map(|mut heads| {
+                            for (m, rows) in &put {
+                                heads.entry(*m).or_default().extend(rows.iter().cloned());
+                            }
+                            heads
+                        })
                 } else if let Some((route, heads)) =
                     // The set route reads relations by id, so it must not see
                     // a recipe head; a rule reading one takes the paths
@@ -1238,6 +1285,10 @@ impl CubeExecutor {
                 Ok(heads) => {
                     ran.extend(scc.rules.iter().map(|(h, _)| *h));
                     for (head, rows) in heads {
+                        if store.values.contains_key(&head) {
+                            produced.insert(head, rows);
+                            continue;
+                        }
                         match store.width_of(head) {
                             Some(0) => {
                                 store.truths.insert(head, !rows.is_empty());
@@ -1334,6 +1385,10 @@ impl CubeExecutor {
             },
             Refusal::NotASet(l) => match self.vocab.label(*l) {
                 Some(n) => format!("`{n}` is a one-column atom with no cube set"),
+                None => r.to_string(),
+            },
+            Refusal::ReadsValue(l) => match self.vocab.label(*l) {
+                Some(n) => format!("`{n}` holds counts, read other than as rows"),
                 None => r.to_string(),
             },
             Refusal::NegatedMember(l) => match self.vocab.label(*l) {
@@ -2454,6 +2509,12 @@ struct Conjuncts {
 }
 
 impl Conjuncts {
+    fn holds(&self, row: &[u32]) -> bool {
+        self.equal.iter().all(|&(a, b)| row[a] == row[b])
+            && self.distinct.iter().all(|&(a, b)| row[a] != row[b])
+            && self.constants.iter().all(|&(c, v)| row[c] == v)
+    }
+
     fn of(predicate: &Expr) -> Result<Self, Refusal> {
         let mut out = Self::default();
         out.read(predicate)?;
@@ -2745,7 +2806,9 @@ fn filter_constants(n: &RirNode, out: &mut BTreeSet<u32>) {
             }
             filter_constants(input, out);
         }
-        RirNode::Project { input, .. } => filter_constants(input, out),
+        RirNode::Project { input, .. } | RirNode::GroupBy { input, .. } => {
+            filter_constants(input, out);
+        }
         RirNode::Join { left, right, .. } | RirNode::Diff { left, right } => {
             filter_constants(left, out);
             filter_constants(right, out);
