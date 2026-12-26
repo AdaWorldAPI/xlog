@@ -123,7 +123,9 @@ fn has_ground_atom(n: &RirNode, arity: &dyn Fn(RelId) -> Option<usize>) -> bool 
     fn negated(n: &RirNode) -> bool {
         negated_ground(n).is_some()
             || match n {
-                RirNode::Filter { input, .. } | RirNode::Project { input, .. } => negated(input),
+                RirNode::Filter { input, .. }
+                | RirNode::Project { input, .. }
+                | RirNode::GroupBy { input, .. } => negated(input),
                 RirNode::Join { left, right, .. } | RirNode::Diff { left, right } => {
                     negated(left) || negated(right)
                 }
@@ -257,6 +259,17 @@ impl CubeExecutor {
                         predicate: predicate.clone(),
                     })
             }
+            RirNode::GroupBy {
+                input,
+                key_cols,
+                aggs,
+            } => self
+                .ground(store, current, input, arity)?
+                .map(|n| RirNode::GroupBy {
+                    input: Box::new(n),
+                    key_cols: key_cols.clone(),
+                    aggs: aggs.clone(),
+                }),
             // The fallback is the same join as a tree, where an atom of width
             // 0 has a place of its own.
             RirNode::ChainJoin { fallback, .. } | RirNode::MultiWayJoin { fallback, .. } => {
