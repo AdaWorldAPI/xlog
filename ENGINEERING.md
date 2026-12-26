@@ -5,6 +5,30 @@ benchmarks, build scripts, and user-facing documentation. They are merge criteri
 not optional guidance. `CONTRIBUTING.md` describes the contribution workflow;
 `AGENTS.md` adds execution rules for automated contributors.
 
+## Execution Backends
+
+XLOG runs on the CPU. The production backend is the CPU cube
+(`lance_graph_xlog::cube`, reached through `crates/xlog-cube`), whose vector
+instructions all come from `ndarray::simd`. The `xlog` command line and `pyxlog`
+still call the CUDA runtime; they move to the CPU cube as it covers what they
+promise.
+
+- CUDA is being removed. It takes no new kernels, features, tuning, or callers.
+  Existing CUDA code stays only until the behavior it serves runs on the CPU with
+  verified agreement; it is then deleted together with its callers and fixtures.
+- Work that needs a graphics device uses a portable one: `wgpu`, WebGPU, or WebGL.
+  WebAssembly is a supported target. No path may require one vendor's hardware.
+- A program that the CPU backend cannot run yet is refused with a typed reason.
+  It never falls back to another backend silently, and it never returns a partial
+  answer.
+- State is addressed by the register contract. A value lane sits beside its key lane
+  and both are read at one ordinal; a value that follows from its key by a rule is
+  computed and not stored; a set of ids is a presence plane; a column is named by its
+  position, never by a string on the execution path; and the join comes last.
+  `BTreeMap`, `BTreeSet`, `HashMap`, and `HashSet` are deprecated in production code,
+  tests, and tools. Do not add one; replace the existing ones. A sorted list searched
+  by key is the same lookup in another container, not a replacement.
+
 ## Execution and Delivery Discipline
 
 Implementation must advance the complete governing design through actual production
@@ -15,18 +39,17 @@ code backed by real verification at the owning boundary.
   repository checks to hide failures.
 - Run CPU source checks and pure-CPU crate tests (`xlog-core`, `xlog-ir`,
   `xlog-stats`, `xlog-logic`, `xlog-neural`, and host-side unit tests) locally and
-  in CI. GPU builds, wheel packaging, and CUDA runtime qualification belong on
-  explicitly authorized NVIDIA GPU hosts using the real production path.
+  in CI. A change to the CPU cube path also runs the tests of `crates/xlog-cube`,
+  which is its own Cargo workspace.
 - Make an atomic commit for every coherent change and deliver it through a pull
-  request against `main`. Source integration and GPU runtime qualification are
-  distinct facts: report each separately and never claim runtime or hardware
-  acceptance from a source check or merge alone.
+  request against `main`. Source integration and runtime qualification are
+  distinct facts: report each separately and never claim runtime acceptance from
+  a source check or merge alone.
 - No unreviewed bulk staging, unrelated edits, or AI attribution trailers.
 
 ## Source CI and Manual Validation
 
-Source CI separates fast host verification from GPU artifact builds and heavy
-hardware suites. The required `production-build` status in `.github/workflows/ci.yml`
+Source CI separates fast verification from heavy suites. The required `production-build` status in `.github/workflows/ci.yml`
 checks:
 
 1. Rust formatting (`cargo fmt --all --check`), workflow lint (`actionlint`), shell
@@ -37,18 +60,18 @@ checks:
 3. Pure-CPU unit and integration tests for `xlog-core`, `xlog-ir`, `xlog-stats`,
    `xlog-logic`, and `xlog-neural`.
 
-GPU builds, including cubin/PTX compilation and Python wheels, remain explicit
-manual or GPU-host operations. No GitHub-hosted CPU workflow builds or publishes GPU
-artifacts. Heavy CUDA integration/end-to-end suites, benchmarks, and certifications
-run on authorized NVIDIA GPU hardware and are reported separately from `production-build`.
+No workflow builds or publishes CUDA artifacts. The remaining CUDA suites are not
+qualification evidence for a change; the CPU suites are. Python wheel builds and
+heavy benchmarks remain explicit manual operations, reported separately from
+`production-build`.
 
 Retain unique behavioral regressions and meaningful fixtures. Remove source-spelling
 assertions, obsolete procedures, duplicated execution, and synthetic certification
-claims together with their callers. A CPU oracle comparing an actual GPU result
-or a packaging fixture is not a substitute production backend. Never infer measured
-ZERO TRANSFER, restoration, numerical correctness, or release readiness from a
-green source check or a count of tests. Report GPU validation separately from
-commit, push, and source integration.
+claims together with their callers. A reference oracle that decodes rows, or a
+packaging fixture, is not a substitute for the production backend. Never infer
+restoration, numerical correctness, or release readiness from a green source check
+or a count of tests. Report runtime validation separately from commit, push, and
+source integration.
 
 Automatic Actions use bounded GitHub-hosted runners, read-only tokens, pinned
 actions, and cancellation of superseded runs. Optional CPU fuzzing and complete

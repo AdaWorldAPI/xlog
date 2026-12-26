@@ -17,22 +17,24 @@ point and consumer.
 
 ## Supported Platform
 
-The first public support contract is:
+XLOG is moving to the CPU; see
+[Execution Backends](ENGINEERING.md#execution-backends). CUDA takes no new work. The
+released command line and Python package still need this platform until they are
+switched:
 
 - Linux `x86_64`
 - NVIDIA GPU
 - CUDA Toolkit 13.x
+
+The CPU cube in `crates/xlog-cube` needs none of the last two.
 
 GitHub-hosted pull-request CI checks source hygiene, host-compiles the full Rust
 production workspace under `XLOG_NO_CUDA_CHECK=1` (without invoking `nvcc`), and
 runs pure-CPU unit/integration tests for `xlog-core`, `xlog-ir`, `xlog-stats`,
 `xlog-logic`, and `xlog-neural` as described in
 [the CI policy](ENGINEERING.md#source-ci-and-manual-validation). It never builds
-GPU artifacts or executes CUDA runtime suites. GPU builds, wheel packaging,
-benchmarks, and CUDA certifications run on authorized NVIDIA GPU hosts and are
-reported separately from `production-build`. A source change may be reviewed and
-integrated before GPU qualification, but it must not be described as GPU-validated
-until the real run has completed. Fork code requires an isolated, authorized
+GPU artifacts or executes CUDA runtime suites. The CPU cube has its own workflow,
+`.github/workflows/xlog-cube.yml`. Fork code requires an isolated, authorized
 execution host.
 
 ## Local Setup
@@ -180,7 +182,7 @@ Each pull request should:
 
 - explain the root cause or production-path design and why the existing architecture is the correct owner
 - describe the user-visible change and the risk area
-- state whether the work was validated on the supported Linux `x86_64` + NVIDIA CUDA platform
+- state what ran on the CPU cube and what that run did not cover
 - list the exact commands you ran locally
 - include reproduction steps for bug fixes
 - include behavior-level tests for new or changed semantics
@@ -188,7 +190,7 @@ Each pull request should:
 - stay focused; separate unrelated refactors into different pull requests
 - remove code made obsolete by the change and introduce no placeholders, silent fallbacks, or unresolved required debt
 
-If a change was only validated in GitHub-hosted CI, say so explicitly. That is useful signal, but it does not replace real GPU validation for CUDA-facing changes.
+If a change was only validated in GitHub-hosted CI, say so explicitly. New CUDA-facing behavior is not accepted.
 
 ## Review Notes
 
@@ -196,4 +198,4 @@ If a change was only validated in GitHub-hosted CI, say so explicitly. That is u
 - Verify that a proposed helper or API reuses the canonical implementation instead of duplicating it.
 - Reject check suppression, weakened assertions, test-only success paths, and compatibility code that was not explicitly approved.
 - Do not merge changes that weaken the supported-platform story without updating the docs and templates in the same pull request.
-- If you are unsure whether something needs GPU validation, assume it does and call that out in the PR.
+- Reject new CUDA code, and new uses of `BTreeMap`, `BTreeSet`, `HashMap`, or `HashSet`.

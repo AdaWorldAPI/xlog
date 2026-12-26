@@ -6,9 +6,12 @@ execution and evidence rules; it does not create an alternative engineering stan
 
 The human-directed test/CI sanitation is governed by
 [Source CI and Manual Validation](ENGINEERING.md#source-ci-and-manual-validation).
-That section owns the manual/local GPU-build boundary and the separation of fast
-source checks from heavy manual suites and certification. It does not authorize
-runtime execution, weaken scientific criteria, or bypass protection.
+That section owns the separation of fast source checks from heavy manual suites and
+certification. It does not authorize runtime execution, weaken scientific criteria, or
+bypass protection.
+
+XLOG runs on the CPU, and CUDA is being removed; see
+[Execution Backends](ENGINEERING.md#execution-backends).
 
 Before any fix or feature, research the complete production path, relevant history,
 tests, examples, bindings, and documentation. Search for the canonical implementation
@@ -24,9 +27,8 @@ These rules govern day-to-day execution in this repository alongside `ENGINEERIN
   Do not substitute meta-work, inventories, or isolated component polishing for
   real production fixes and integration.
 - Run CPU source checks and pure-CPU crate tests locally before opening or updating
-  pull requests. Do not run CUDA/GPU probes or model training locally when an
-  authorized remote GPU host is required; source checks and host compilation do
-  not establish GPU runtime success.
+  pull requests, including `crates/xlog-cube` when a change touches the CPU cube
+  path. Do not write, tune, or run CUDA code.
 - Make an atomic commit for every coherent change, push promptly, and integrate
   through pull requests passing the required `production-build` check on `main`.
   Do not accumulate unrelated changes uncommitted.
@@ -37,7 +39,7 @@ These rules govern day-to-day execution in this repository alongside `ENGINEERIN
 - Human instructions govern authority. Do not repeatedly ask for already granted
   actions, acknowledge acknowledgments, or reopen settled decisions.
 - Report distinct facts honestly: committed locally, pushed remotely, PR checks
-  passed, merged into `main`, built with CUDA, executed on GPU hardware, and
+  passed, merged into `main`, executed on the CPU cube, and
   accepted against the design. Preserve historical evidence without presenting it
   as proof for changed code.
 
@@ -106,15 +108,11 @@ These rules bias toward caution and clarity over speed. For truly trivial tasks,
 
 ## RunPod / Remote Execution Rules (if relevant to the goal)
 
-- Do not run pilots, training, CUDA probes, model runs, or official evaluations locally when the goal requires RunPod or remote execution.
-- RunPod/GPU work required to complete XLOG engineering, provider checks, and
-  production-path qualification has standing human authorization. Do not ask
-  again for per-run permission. This authority covers creating and deleting
-  agent-owned ephemeral pods and CI runners for the current XLOG slice; it does
-  not authorize touching resources owned by another project or actor.
+- Do not run pilots, training, model runs, or official evaluations locally when the goal requires remote execution.
+- XLOG needs no GPU host. There is no standing authorization to rent one; ask for
+  each remote run, and say why a CPU host is not enough.
 - For each authorized run, create only the owned ephemeral resource needed for that run, copy code/dependencies, run the job, pull logs/results/evidence, delete the resource, and confirm it is gone.
 - Never touch RunPod pods, endpoints, or resources not created by this agent for the current authorized slice.
-- Avoid expensive GPUs such as H100 unless memory/runtime evidence justifies them and the user authorizes that cost.
 
 
 <!-- lean-ctx -->
