@@ -109,6 +109,7 @@ fn keys() {
         empty(count(Y)) :- none(X, Y).
         ids(count(X)) :- s(X).
         each(X, count(X)) :- s(X).
+        never(count(X)) :- s(X), X != X.
     "#;
     let e: &[(u32, u32)] = &[(1, 2), (1, 3), (2, 3)];
     let f: &[(u32, u32)] = &[(2, 9), (3, 9), (3, 8)];
@@ -123,6 +124,7 @@ fn keys() {
     assert_eq!(rows(&ex, "both"), set(&[[1, 2, 2], [2, 1, 1]]));
     assert!(rows(&ex, "empty").is_empty());
     assert_eq!(rows(&ex, "ids"), set(&[[2]]));
+    assert!(rows(&ex, "never").is_empty());
     assert_eq!(rows(&ex, "each"), set(&[[4, 1], [5, 1]]));
 }
 
