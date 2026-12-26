@@ -132,8 +132,8 @@ fn empty_relations() {
     assert!(rows(&ex, "no_in").is_empty());
 }
 
-/// A binary difference is not a one-column term: it is not routed and keeps
-/// its typed refusal.
+/// A binary difference is not a one-column term: it is not routed, and runs as
+/// a body with a negated atom.
 #[test]
 fn a_binary_difference_is_not_routed() {
     let src = r#"
@@ -142,11 +142,12 @@ fn a_binary_difference_is_not_routed() {
         pred keep(u32, u32).
         keep(X, Y) :- pair(X, Y), not blocked(X, Y).
     "#;
-    let (_, r) = run(
+    let (ex, r) = run(
         src,
         &[],
         &[("pair", &[(1, 2), (3, 4)]), ("blocked", &[(1, 2)])],
     );
     assert_eq!(route_of(&r, "keep"), None);
-    assert!(refused(&r, "keep"));
+    assert!(!refused(&r, "keep"));
+    assert_eq!(ex.relation("keep"), Some(vec![vec![3, 4]]));
 }

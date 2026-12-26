@@ -107,7 +107,11 @@ impl CubeExecutor {
             // variable. `run_recipe` refuses any other wide head; so the
             // SCC is not admitted here, and the row loop refuses it there.
             // Declining is decided before anything runs or is added.
-            if !rs.iter().all(Recipe::keeps_every_variable) {
+            // The rounds run no negated pair either.
+            if !rs
+                .iter()
+                .all(|r| r.keeps_every_variable() && r.without.is_empty())
+            {
                 return None;
             }
             wide.entry(*head).or_default().extend(rs);
@@ -170,6 +174,9 @@ impl CubeExecutor {
             .into_iter()
             .map(|r| {
                 let [u, v] = r.head[..] else { return None };
+                if !r.without.is_empty() {
+                    return None;
+                }
                 Some(Step {
                     recipe: r,
                     demand: [u, v],

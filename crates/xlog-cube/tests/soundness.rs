@@ -25,15 +25,14 @@ fn rows(ex: &CubeExecutor, name: &str) -> BTreeSet<Vec<u32>> {
     ex.relation(name).unwrap_or_default().into_iter().collect()
 }
 
-/// `keep` is refused (its body has a negation). The query reading it must be
+/// `keep` is refused (its body has a negated atom of three variables). The query reading it must be
 /// refused too, naming `keep`, never run over an empty stand-in for it.
 #[test]
 fn a_rule_reading_a_refused_relation_is_refused() {
-    let src = "pair(1, 10). pair(1, 20). pair(2, 10). blocked(1, 10). \
-               keep(X, Y) :- pair(X, Y), not blocked(X, Y). ?- keep(X, Y).";
-    let pair: &[(u32, u32)] = &[(1, 10), (1, 20), (2, 10)];
-    let blocked: &[(u32, u32)] = &[(1, 10)];
-    let (ex, report) = run(src, &[("pair", pair), ("blocked", blocked)]);
+    let src = "pair(1, 10). pair(1, 20). pair(2, 10). pair(10, 1). blocked(1, 10, 1). \
+               keep(X, Y) :- pair(X, Y), pair(Y, Z), not blocked(X, Y, Z). ?- keep(X, Y).";
+    let pair: &[(u32, u32)] = &[(1, 10), (1, 20), (2, 10), (10, 1)];
+    let (ex, report) = run(src, &[("pair", pair)]);
     assert!(
         report.refused.iter().any(|(h, _)| h == "keep"),
         "{report:?}"

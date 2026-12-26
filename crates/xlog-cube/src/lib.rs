@@ -73,6 +73,10 @@
 //! refused. A filter may be any conjunction of `col == col`, `col != col` and
 //! `col == const`; a constant restricts its variable to a one-element set.
 //!
+//! A body may hold negated atoms over relations of earlier components, with
+//! at most two free variables each (the `negation` module). A negated member
+//! of the rule's own recursive SCC is refused.
+//!
 //! A wide head (arity > 2) is kept as recipes, one per rule, when every rule
 //! flattens to a conjunctive body over cube relations. A rule reading two
 //! columns of it (`Project { Scan(wide), [a, b] }`) runs those recipes and
@@ -134,9 +138,11 @@ use xlog_ir::{
 use xlog_logic::{MagicSetReport, MagicSetRewrite, MagicSetStatus};
 
 use ground::Grounded;
+use negation::{Negated, Without};
 
 mod continuation;
 mod ground;
+mod negation;
 mod sets;
 
 /// The most recipes one substitution may expand a body into.
@@ -242,6 +248,10 @@ pub enum Refusal {
     /// A wide relation read without a recipe: one of its rules did not
     /// flatten to a conjunctive body.
     NoRecipe(Label),
+    /// A negated atom reads a member of the rule's own recursive SCC.
+    NegatedMember(Label),
+    /// A negated atom with more than two free variables.
+    NegatedWidth(usize),
     /// The cube refused the body.
     CubeBody(BodyRefusal),
 }
@@ -281,6 +291,10 @@ impl fmt::Display for Refusal {
             Refusal::JoinFilter => write!(f, "filter over a join other than `col != col`"),
             Refusal::Existential => write!(f, "wide head keeping only some body variables"),
             Refusal::NoRecipe(l) => write!(f, "wide relation (label {l}) has no recipe"),
+            Refusal::NegatedMember(l) => {
+                write!(f, "negates label {l}, a member of its own recursive SCC")
+            }
+            Refusal::NegatedWidth(n) => write!(f, "a negated atom with {n} free variables"),
             Refusal::CubeBody(e) => write!(f, "cube body: {e:?}"),
         }
     }
@@ -389,6 +403,9 @@ struct Flat {
     constants: Vec<(usize, u32)>,
     /// The joined-row columns the body keeps.
     columns: Vec<usize>,
+    /// The negated atoms: the relation, and the joined-row columns that are
+    /// its columns.
+    negated: Vec<(RirNode, Vec<usize>)>,
 }
 
 /// A relation's width in a flattened body. Unknown relations are binary,
@@ -441,6 +458,10 @@ struct Store {
     /// Every constant a filter compares with, as a one-element set: empty when
     /// the constant is no id of the map.
     singletons: HashMap<u32, u32>,
+    /// The negated atoms prepared so far, by [`negation::key`].
+    negated: HashMap<(String, bool), Negated>,
+    /// Every id of the map as a set, once a negated atom needs it.
+    universe: Option<u32>,
 }
 
 /// The tag on a cube id that names an n-ary relation (`Cube::add_nary_relation`)
@@ -457,6 +478,9 @@ struct Recipe {
     restrict: Vec<Restrict>,
     k: usize,
     distinct: Vec<[u8; 2]>,
+    /// The body's negated atoms over two variables. One over a single
+    /// variable is a restriction.
+    without: Vec<Without>,
     head: Vec<u8>,
     /// Variables the others determine: the row of a wide atom (its rows are
     /// distinct, so its columns name it) and a variable held to a constant. A
@@ -465,6 +489,15 @@ struct Recipe {
 }
 
 impl Recipe {
+    /// The answer of a body of one variable that only one-column atoms name.
+    fn only_set(&self) -> Option<SetExpr> {
+        if self.k != 1 || !self.atoms.is_empty() {
+            return None;
+        }
+        let sets = self.restrict.iter().map(|r| r.set.clone());
+        sets.reduce(SetExpr::and)
+    }
+
     /// Whether the head names every body variable the others do not imply:
     /// the only wide head whose rows are the body's witnesses. A head that
     /// drops another variable would be a projection of witnesses, which is
@@ -960,6 +993,8 @@ impl CubeExecutor {
             joined,
             by_row: HashMap::new(),
             singletons: HashMap::new(),
+            negated: HashMap::new(),
+            universe: None,
         };
         let mut constants = BTreeSet::new();
         for rule in plan.rules_by_scc.iter().flatten() {
@@ -1103,6 +1138,14 @@ impl CubeExecutor {
                     Some(l) => Err(Refusal::ReadsRefused(l)),
                     None => self.ground_scc(&mut store, &current, scc),
                 };
+                let grounded = grounded.and_then(|g| {
+                    if let Grounded::Rules(rules) = &g {
+                        for (_, body) in rules {
+                            self.prepare_negated(&mut store, &current, &scc.members, body)?;
+                        }
+                    }
+                    Ok(g)
+                });
                 let rules: Vec<(Label, &RirNode)> = match &grounded {
                     Ok(Grounded::Rules(rules)) => {
                         rules.iter().map(|(h, b)| (*h, b.as_ref())).collect()
@@ -1285,6 +1328,10 @@ impl CubeExecutor {
             },
             Refusal::NotASet(l) => match self.vocab.label(*l) {
                 Some(n) => format!("`{n}` is a one-column atom with no cube set"),
+                None => r.to_string(),
+            },
+            Refusal::NegatedMember(l) => match self.vocab.label(*l) {
+                Some(n) => format!("negates `{n}`, a member of its own recursive SCC"),
                 None => r.to_string(),
             },
             Refusal::RecursiveTruth(l) => match self.vocab.label(*l) {
@@ -1631,6 +1678,12 @@ impl CubeExecutor {
                 .and_then(|rs| Self::run_recipes(store, &rs))
                 .map_err(|e| Refusal::Deferred(first, self.describe(&e)));
         }
+        // So does a body with a negated atom.
+        let arity = |rel: RelId| store.arity.get(&rel).copied().unwrap_or(2);
+        if flatten_body(body, &arity).is_ok_and(|f| !f.negated.is_empty()) {
+            let rs = self.recipes(store, resolve, body)?;
+            return Self::run_recipes(store, &rs);
+        }
         // A join with a one-column atom is a semijoin: the body runs as a
         // recipe, the atom restricting its variable (a magic-set seed
         // is such an atom).
@@ -1964,6 +2017,7 @@ impl CubeExecutor {
             distinct,
             constants,
             columns,
+            negated,
         } = flatten_body(body, &arity)?;
         // Each leaf's first column in the flattened row.
         let offsets: Vec<usize> = widths
@@ -2017,6 +2071,25 @@ impl CubeExecutor {
                     set: SetExpr::Set(set),
                 });
                 implied.push(var);
+            }
+            let mut without = Vec::new();
+            for (n, columns) in &negated {
+                let vars = columns
+                    .iter()
+                    .map(|&c| var(class[c]))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let diagonal = matches!(vars[..], [a, b] if a == b);
+                let ready = store.negated.get(&negation::key(n, diagonal));
+                match (ready, &vars[..], store.universe) {
+                    (Some(Negated::Set(set)), &[v, ..], Some(all)) => restrict.push(Restrict {
+                        var: v,
+                        set: SetExpr::and_not(SetExpr::Set(all), set.clone()),
+                    }),
+                    (Some(&Negated::Pair(rel)), &[a, b], _) => {
+                        without.push(Without { rel, vars: [a, b] });
+                    }
+                    _ => return Err(Refusal::Body("negated Join")),
+                }
             }
             let mut pairs = distinct
                 .iter()
@@ -2087,6 +2160,13 @@ impl CubeExecutor {
                         for &[x, y] in &r.distinct {
                             pairs.push([var(map[usize::from(x)])?, var(map[usize::from(y)])?]);
                         }
+                        for w in &r.without {
+                            let [x, y] = w.vars;
+                            without.push(Without {
+                                rel: w.rel,
+                                vars: [var(map[usize::from(x)])?, var(map[usize::from(y)])?],
+                            });
+                        }
                         for &x in &r.implied {
                             implied.push(var(map[usize::from(x)])?);
                         }
@@ -2104,6 +2184,7 @@ impl CubeExecutor {
                 restrict,
                 k,
                 distinct: pairs,
+                without,
                 head: columns
                     .iter()
                     .map(|&c| var(class[c]))
@@ -2181,6 +2262,12 @@ impl CubeExecutor {
         if let [u, v] = r.head[..] {
             return Self::decode(store, &Self::answer(store, r, [u, v])?);
         }
+        if let ([_], Some(set)) = (&r.head[..], r.only_set()) {
+            let mask = store.cube.set_mask(&store.table, &set);
+            return Ok(mask_rows(store, &mask.map_err(Refusal::Cube)?)
+                .into_iter()
+                .collect());
+        }
         if let [u] = r.head[..] {
             // One column: the positions of `u` with a partner in some atom.
             let v = r
@@ -2204,9 +2291,17 @@ impl CubeExecutor {
         if !r.keeps_every_variable() {
             return Err(Refusal::Existential);
         }
+        let guards = Self::guards(store, r, &r.without)?;
         let flat = store
             .cube
-            .materialize_restricted_witnesses(&store.table, &r.atoms, r.k, &r.distinct, &r.restrict)
+            .materialize_witnesses_over(
+                &store.table,
+                &r.atoms,
+                &negation::operands(&guards),
+                r.k,
+                &r.distinct,
+                &r.restrict,
+            )
             .map_err(Refusal::CubeBody)?;
         let rows: Rows = flat
             .chunks(r.k)
@@ -2218,6 +2313,10 @@ impl CubeExecutor {
     /// Whether a recipe has a witness: whether its projection to the two
     /// variables of one of its atoms has a pair.
     fn has_witness(store: &Store, r: &Recipe) -> Result<bool, Refusal> {
+        if let Some(set) = r.only_set() {
+            let mask = store.cube.set_mask(&store.table, &set);
+            return Ok(mask.map_err(Refusal::Cube)?.iter().any(|&w| w != 0));
+        }
         let a = r
             .atoms
             .first()
@@ -2228,17 +2327,7 @@ impl CubeExecutor {
     /// The demanded projection `(u, v)` of a recipe, as presence over the
     /// cube's positions.
     fn answer(store: &Store, r: &Recipe, demand: [u8; 2]) -> Result<PairAnswer, Refusal> {
-        store
-            .cube
-            .body_pair_restricted(
-                &store.table,
-                &r.atoms,
-                r.k,
-                &r.distinct,
-                &r.restrict,
-                demand,
-            )
-            .map_err(Refusal::CubeBody)
+        Self::answer_without(store, r, demand)
     }
 
     /// A projection's pairs as rows: the head's download, decoded once.
@@ -2314,7 +2403,9 @@ impl CubeExecutor {
 /// projection to columns at the top.
 fn flatten_body(body: &RirNode, arity: &Arity<'_>) -> Result<Flat, Refusal> {
     match body {
-        RirNode::Scan { .. } | RirNode::Filter { .. } => flatten(body, None, arity),
+        RirNode::Scan { .. } | RirNode::Filter { .. } | RirNode::Join { .. } => {
+            flatten(body, None, arity)
+        }
         RirNode::MultiWayJoin { fallback, .. } => {
             let RirNode::Project { input, columns } = fallback.as_ref() else {
                 return Err(Refusal::Fallback(kind(fallback)));
@@ -2404,12 +2495,16 @@ impl Conjuncts {
 /// left to right, as [`flatten`] numbers them.
 fn atoms(body: &RirNode) -> Result<Vec<RelId>, Refusal> {
     fn walk(n: &RirNode, out: &mut Vec<RelId>) -> Result<(), Refusal> {
+        // A negated atom has no position: it reads a complete relation.
+        if let Some((body, ..)) = negation::negation(n) {
+            return walk(body, out);
+        }
         match n {
             RirNode::Scan { rel } => {
                 out.push(*rel);
                 Ok(())
             }
-            RirNode::Filter { input, .. } => walk(input, out),
+            RirNode::Filter { input, .. } | RirNode::Project { input, .. } => walk(input, out),
             RirNode::Join {
                 left,
                 right,
@@ -2432,7 +2527,10 @@ fn atoms(body: &RirNode) -> Result<Vec<RelId>, Refusal> {
             RirNode::Scan { .. } | RirNode::Filter { .. } | RirNode::Join { .. } => input,
             other => return Err(Refusal::ProjectOver(kind(other))),
         },
-        RirNode::Scan { .. } | RirNode::Filter { .. } | RirNode::ChainJoin { .. } => tree,
+        RirNode::Scan { .. }
+        | RirNode::Filter { .. }
+        | RirNode::Join { .. }
+        | RirNode::ChainJoin { .. } => tree,
         other => return Err(Refusal::Body(kind(other))),
     };
     let mut out = Vec::new();
@@ -2447,32 +2545,54 @@ fn flatten(
     columns: Option<&[ProjectExpr]>,
     arity: &Arity<'_>,
 ) -> Result<Flat, Refusal> {
+    /// Walk `n`; the joined-row column each of its own columns is.
     fn walk(
         n: &RirNode,
         arity: &Arity<'_>,
         flat: &mut Flat,
         eqs: &mut Vec<(usize, usize)>,
-    ) -> Result<usize, Refusal> {
-        let off: usize = flat.widths.iter().sum();
+    ) -> Result<Vec<usize>, Refusal> {
+        if let Some((body, negated, keys)) = negation::negation(n) {
+            let own = walk(body, arity, flat, eqs)?;
+            let keys = keys.iter().map(|&c| own.get(c).copied());
+            let keys = keys.collect::<Option<_>>().ok_or(Refusal::JoinKey)?;
+            flat.negated.push((negated.clone(), keys));
+            return Ok(own);
+        }
         match n {
             RirNode::Scan { rel } => {
+                let off: usize = flat.widths.iter().sum();
                 let w = arity(*rel);
                 flat.leaves.push(*rel);
                 flat.widths.push(w);
-                Ok(w)
+                Ok((off..off + w).collect())
             }
             RirNode::Filter { input, predicate } => {
-                let w = walk(input, arity, flat, eqs)?;
+                let own = walk(input, arity, flat, eqs)?;
                 let c = Conjuncts::of(predicate)?;
-                if c.last().is_some_and(|m| m >= w) {
+                if c.last().is_some_and(|m| m >= own.len()) {
                     return Err(Refusal::FilterColumn);
                 }
-                eqs.extend(c.equal.iter().map(|&(a, b)| (off + a, off + b)));
+                eqs.extend(c.equal.iter().map(|&(a, b)| (own[a], own[b])));
                 flat.distinct
-                    .extend(c.distinct.iter().map(|&(a, b)| (off + a, off + b)));
+                    .extend(c.distinct.iter().map(|&(a, b)| (own[a], own[b])));
                 flat.constants
-                    .extend(c.constants.iter().map(|&(c, v)| (off + c, v)));
-                Ok(w)
+                    .extend(c.constants.iter().map(|&(c, v)| (own[c], v)));
+                Ok(own)
+            }
+            // Plain columns inside the tree: what is left of a ground atom.
+            RirNode::Project { input, columns }
+                if columns.iter().all(|c| matches!(c, ProjectExpr::Column(_))) =>
+            {
+                let own = walk(input, arity, flat, eqs)?;
+                columns
+                    .iter()
+                    .map(|c| match c {
+                        ProjectExpr::Column(i) => own.get(*i).copied(),
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()
+                    .ok_or(Refusal::OutputColumn)
             }
             RirNode::Join {
                 left,
@@ -2481,22 +2601,24 @@ fn flatten(
                 right_keys,
                 join_type: JoinType::Inner,
             } => {
-                let wl = walk(left, arity, flat, eqs)?;
-                let wr = walk(right, arity, flat, eqs)?;
+                let mut own = walk(left, arity, flat, eqs)?;
+                let other = walk(right, arity, flat, eqs)?;
                 for (&l, &r) in left_keys.iter().zip(right_keys) {
-                    if l >= wl || r >= wr {
+                    if l >= own.len() || r >= other.len() {
                         return Err(Refusal::JoinKey);
                     }
-                    eqs.push((off + l, off + wl + r));
+                    eqs.push((own[l], other[r]));
                 }
-                Ok(wl + wr)
+                own.extend(other);
+                Ok(own)
             }
             other => Err(Refusal::Fallback(kind(other))),
         }
     }
     let mut flat = Flat::default();
     let mut eqs = Vec::new();
-    let width = walk(input, arity, &mut flat, &mut eqs)?;
+    let own = walk(input, arity, &mut flat, &mut eqs)?;
+    let width: usize = flat.widths.iter().sum();
     let mut parent: Vec<usize> = (0..width).collect();
     fn root(p: &mut [usize], mut x: usize) -> usize {
         while p[x] != x {
@@ -2518,11 +2640,11 @@ fn flatten(
         })
         .collect();
     flat.columns = match columns {
-        None => (0..width).collect(),
+        None => own,
         Some(columns) => columns
             .iter()
             .map(|c| match c {
-                ProjectExpr::Column(i) if *i < width => Ok(*i),
+                ProjectExpr::Column(i) => own.get(*i).copied().ok_or(Refusal::OutputColumn),
                 _ => Err(Refusal::OutputColumn),
             })
             .collect::<Result<_, _>>()?,
