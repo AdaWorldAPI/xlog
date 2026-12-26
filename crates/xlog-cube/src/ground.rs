@@ -32,7 +32,7 @@ pub(crate) enum Grounded<'p> {
 }
 
 /// The width of a body's result, where it is known without running it.
-fn width(n: &RirNode, arity: &dyn Fn(RelId) -> Option<usize>) -> Option<usize> {
+pub(crate) fn width(n: &RirNode, arity: &dyn Fn(RelId) -> Option<usize>) -> Option<usize> {
     match n {
         RirNode::Unit => Some(0),
         RirNode::Scan { rel } => arity(*rel),

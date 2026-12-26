@@ -161,6 +161,23 @@ fn a_negated_zero_column_relation_is_the_other_truth() {
     }
 }
 
+/// The same with no declaration: the plan then records no arity for `dry`,
+/// a head nothing reads.
+#[test]
+fn an_undeclared_zero_column_head_runs() {
+    for rain in [true, false] {
+        let (ex, r) = run(
+            "dry() :- not rain().",
+            Input {
+                truths: &[("rain", rain)],
+                ..Default::default()
+            },
+        );
+        all_ran(&r);
+        assert_eq!(holds(&ex, "dry"), !rain);
+    }
+}
+
 /// Every combination of two truths, as guards of bodies of each kind: a set,
 /// a pair relation, a join, a multi-way join, and another zero-column head.
 #[test]

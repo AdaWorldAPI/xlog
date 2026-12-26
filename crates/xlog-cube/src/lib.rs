@@ -105,6 +105,7 @@
 //! reason. A refused rule refuses its whole SCC: a head is never handed back
 //! with only some of its rules applied.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
@@ -824,6 +825,19 @@ impl CubeExecutor {
                     .add_set(&store.table, ids)
                     .map_err(PlanRefusal::Cube)?;
                 store.exprs.insert(l, SetExpr::Set(id));
+            }
+        }
+        // The plan records no arity for a head nobody declares or reads; its
+        // rules' bodies have it.
+        for rule in plan.rules_by_scc.iter().flatten() {
+            let Some(l) = self.vocab.index_of(&rule.head) else {
+                continue;
+            };
+            if let Entry::Vacant(unknown) = store.columns.entry(l) {
+                let known = |rel: RelId| plan.rel_arities.get(&rel).copied();
+                if let Some(k) = ground::width(&rule.body, &known) {
+                    unknown.insert(k);
+                }
             }
         }
         // Zero-column relations: stated, or false when no rule derives them.
