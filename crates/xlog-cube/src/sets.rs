@@ -36,12 +36,11 @@
 //! terminal. The rows a head reports are downloaded from
 //! `Cube::set_mask`, which is an answer, never an input.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-
 use lance_graph_xlog::cube::{ReachDir, SetExpr};
 use xlog_core::RelId;
 use xlog_ir::{JoinType, ProjectExpr, RirNode};
 
+use super::lanes::{Labels, Lane};
 use super::{CubeExecutor, Label, Scc, Store};
 
 /// Which routed path an SCC took.
@@ -156,29 +155,29 @@ fn conj(body: &RirNode, arity: &dyn Fn(RelId) -> Option<usize>) -> Option<Conj> 
 /// Members of the SCC are never read: their expressions are not built yet.
 fn set_term(
     node: &RirNode,
-    labels: &HashMap<RelId, Label>,
-    exprs: &HashMap<Label, SetExpr>,
-    current: &HashMap<Label, u32>,
-    members: &[Label],
+    labels: &Lane<RelId, Label>,
+    exprs: &Lane<Label, SetExpr>,
+    current: &Lane<Label, u32>,
+    members: &Labels,
     arity: &dyn Fn(RelId) -> Option<usize>,
 ) -> Option<SetExpr> {
     let leaf = |rel: &RelId| -> Option<Label> {
-        let l = *labels.get(rel)?;
-        (!members.contains(&l)).then_some(l)
+        let l = *labels.get(*rel)?;
+        (!members.has(l)).then_some(l)
     };
     let go = |n: &RirNode| set_term(n, labels, exprs, current, members, arity);
     match node {
         RirNode::ChainJoin { fallback, .. } | RirNode::MultiWayJoin { fallback, .. } => {
             go(fallback.as_ref())
         }
-        RirNode::Scan { rel } if arity(*rel)? == 1 => exprs.get(&leaf(rel)?).cloned(),
+        RirNode::Scan { rel } if arity(*rel)? == 1 => exprs.get(leaf(rel)?).cloned(),
         RirNode::Project { input, columns } => {
             let [ProjectExpr::Column(c)] = columns.as_slice() else {
                 return None;
             };
             match input.as_ref() {
                 RirNode::Scan { rel } if arity(*rel)? == 2 && *c < 2 => {
-                    let id = *current.get(&leaf(rel)?)?;
+                    let id = *current.get(leaf(rel)?)?;
                     Some(SetExpr::column(id, *c as u8))
                 }
                 other if *c == 0 => go(other),
@@ -215,8 +214,8 @@ impl CubeExecutor {
     fn set_body(
         &self,
         c: &Conj,
-        exprs: &HashMap<Label, SetExpr>,
-        members: &[Label],
+        exprs: &Lane<Label, SetExpr>,
+        members: &Labels,
         arity: &dyn Fn(RelId) -> Option<usize>,
     ) -> Option<SetExpr> {
         let [v] = c.head.as_slice() else {
@@ -224,11 +223,11 @@ impl CubeExecutor {
         };
         let mut parts = Vec::with_capacity(c.atoms.len());
         for (rel, cols) in &c.atoms {
-            let l = *self.labels.get(rel)?;
-            if arity(*rel)? != 1 || cols[0] != *v || members.contains(&l) {
+            let l = *self.labels.get(*rel)?;
+            if arity(*rel)? != 1 || cols[0] != *v || members.has(l) {
                 return None;
             }
-            parts.push(exprs.get(&l)?.clone());
+            parts.push(exprs.get(l)?.clone());
         }
         and_all(parts)
     }
@@ -238,9 +237,9 @@ impl CubeExecutor {
     fn body_set(
         &self,
         body: &RirNode,
-        exprs: &HashMap<Label, SetExpr>,
-        current: &HashMap<Label, u32>,
-        members: &[Label],
+        exprs: &Lane<Label, SetExpr>,
+        current: &Lane<Label, u32>,
+        members: &Labels,
         arity: &dyn Fn(RelId) -> Option<usize>,
     ) -> Option<SetExpr> {
         conj(body, arity)
@@ -254,14 +253,13 @@ impl CubeExecutor {
     pub(crate) fn rule_set(
         &self,
         store: &Store,
-        current: &HashMap<Label, u32>,
-        members: &BTreeSet<Label>,
+        current: &Lane<Label, u32>,
+        members: &Labels,
         body: &RirNode,
     ) -> Option<SetExpr> {
-        let members: Vec<Label> = members.iter().copied().collect();
-        let arity = |rel: RelId| store.arity.get(&rel).copied();
+        let arity = |rel: RelId| store.arity.get(rel).copied();
         let live = store.live(current);
-        self.body_set(body, &store.exprs, &live, &members, &arity)
+        self.body_set(body, &store.exprs, &live, members, &arity)
     }
 
     /// The route and the head expressions for `scc`, or `None` when the SCC
@@ -269,18 +267,18 @@ impl CubeExecutor {
     pub(crate) fn route(
         &self,
         scc: &Scc<'_>,
-        exprs: &HashMap<Label, SetExpr>,
-        current: &HashMap<Label, u32>,
+        exprs: &Lane<Label, SetExpr>,
+        current: &Lane<Label, u32>,
         arity: &dyn Fn(RelId) -> Option<usize>,
-    ) -> Option<(Route, BTreeMap<Label, SetExpr>)> {
-        let members: Vec<Label> = scc.members.iter().copied().collect();
+    ) -> Option<(Route, Lane<Label, SetExpr>)> {
+        let members = &scc.members;
         // Facts a host stored for a head are part of its answer.
-        let put = |h: Label| exprs.get(&h).cloned();
+        let put = |h: Label| exprs.get(h).cloned();
         if !scc.recursive {
-            let mut per_head: BTreeMap<Label, Vec<SetExpr>> = BTreeMap::new();
+            let mut per_head: Lane<Label, Vec<SetExpr>> = Lane::default();
             for (head, body) in &scc.rules {
-                let e = self.body_set(body, exprs, current, &members, arity)?;
-                per_head.entry(*head).or_default().push(e);
+                let e = self.body_set(body, exprs, current, members, arity)?;
+                per_head.at(*head).push(e);
             }
             let out = per_head
                 .into_iter()
@@ -288,25 +286,26 @@ impl CubeExecutor {
                     es.extend(put(h));
                     Some((h, or_all(es)?))
                 })
-                .collect::<Option<BTreeMap<_, _>>>()?;
+                .collect::<Option<Lane<_, _>>>()?;
             return Some((Route::Set, out));
         }
-        let [h] = members.as_slice() else {
+        let mut every = members.iter();
+        let (Some(h), None) = (every.next(), every.next()) else {
             return None;
         };
         let mut base = Vec::new();
         let mut step: Option<(u32, ReachDir, Vec<SetExpr>)> = None;
         for (head, body) in &scc.rules {
-            if head != h {
+            if *head != h {
                 return None;
             }
             let c = conj(body, arity)?;
             let reads_h = c
                 .atoms
                 .iter()
-                .any(|(rel, _)| self.labels.get(rel) == Some(h));
+                .any(|(rel, _)| self.labels.get(*rel) == Some(&h));
             if !reads_h {
-                base.push(self.set_body(&c, exprs, &members, arity)?);
+                base.push(self.set_body(&c, exprs, members, arity)?);
                 continue;
             }
             if step.is_some() {
@@ -317,13 +316,13 @@ impl CubeExecutor {
             };
             let (mut x, mut edge, mut filters) = (None, None, Vec::new());
             for (rel, cols) in &c.atoms {
-                let l = *self.labels.get(rel)?;
-                match (l == *h, cols.as_slice()) {
+                let l = *self.labels.get(*rel)?;
+                match (l == h, cols.as_slice()) {
                     (true, [v]) if x.is_none() => x = Some(*v),
-                    (false, [a, b]) if edge.is_none() && !exprs.contains_key(&l) => {
+                    (false, [a, b]) if edge.is_none() && !exprs.has(l) => {
                         edge = Some((l, *a, *b));
                     }
-                    (false, [v]) if v == y => filters.push(exprs.get(&l)?.clone()),
+                    (false, [v]) if v == y => filters.push(exprs.get(l)?.clone()),
                     _ => return None,
                 }
             }
@@ -338,7 +337,7 @@ impl CubeExecutor {
             } else {
                 return None;
             };
-            step = Some((*current.get(&e)?, dir, filters));
+            step = Some((*current.get(e)?, dir, filters));
         }
         let (rel, dir, filters) = step?;
         let landing = match dir {
@@ -346,10 +345,10 @@ impl CubeExecutor {
             ReachDir::Backward => 0,
         };
         let target = and_all(filters).unwrap_or_else(|| SetExpr::column(rel, landing));
-        base.extend(put(*h));
+        base.extend(put(h));
         let seed = or_all(base)?;
-        let mut out = BTreeMap::new();
-        out.insert(*h, SetExpr::reach_dir(rel, dir, seed, target));
+        let mut out = Lane::default();
+        out.put(h, SetExpr::reach_dir(rel, dir, seed, target));
         Some((Route::Reach, out))
     }
 }

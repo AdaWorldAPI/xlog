@@ -21,11 +21,10 @@
 //! are decoded once, after the fixpoint; a wide member's rows are its
 //! recipes' head rows over the final plane.
 
-use std::collections::{BTreeMap, HashMap};
-
 use lance_graph_xlog::cube::{Atom, PairAnswer, PresenceAtom};
 use xlog_ir::{ProjectExpr, RirNode};
 
+use crate::lanes::Lane;
 use crate::{lookup, CubeExecutor, Label, Recipe, Refusal, Rows, Scc, Store};
 
 /// The relation id a recipe atom carries where it reads the binary member:
@@ -45,7 +44,7 @@ pub(crate) struct Continuation<'p> {
     member: Label,
     seeds: Vec<&'p RirNode>,
     steps: Vec<Step>,
-    wide: BTreeMap<Label, Vec<Recipe>>,
+    wide: Lane<Label, Vec<Recipe>>,
 }
 
 impl Continuation<'_> {
@@ -61,19 +60,14 @@ impl CubeExecutor {
     pub(crate) fn continuation<'p>(
         &self,
         store: &Store,
-        outer: &HashMap<Label, u32>,
+        outer: &Lane<Label, u32>,
         scc: &Scc<'p>,
-        put: &BTreeMap<Label, Rows>,
+        put: &Lane<Label, Rows>,
     ) -> Option<Continuation<'p>> {
-        if !scc.recursive || !put.is_empty() {
+        if !scc.recursive || put.iter().next().is_some() {
             return None;
         }
-        let binary: Vec<Label> = scc
-            .members
-            .iter()
-            .copied()
-            .filter(|m| !store.wide.contains_key(m))
-            .collect();
+        let binary: Vec<Label> = scc.members.iter().filter(|&m| !store.wide.has(m)).collect();
         let [member] = binary[..] else {
             return None;
         };
@@ -82,7 +76,7 @@ impl CubeExecutor {
         let resolve = |l: Label, _: usize| {
             if l == member {
                 Ok(OPERAND)
-            } else if scc.members.contains(&l) {
+            } else if scc.members.has(l) {
                 Err(Refusal::WideAtom)
             } else {
                 lookup(outer, l)
@@ -91,11 +85,11 @@ impl CubeExecutor {
         let reads_member = |body: &RirNode| {
             let mut hit = false;
             body.visit_referenced_relations(&mut |rel| {
-                hit |= self.label(rel).is_ok_and(|l| scc.members.contains(&l));
+                hit |= self.label(rel).is_ok_and(|l| scc.members.has(l));
             });
             hit
         };
-        let mut wide: BTreeMap<Label, Vec<Recipe>> = BTreeMap::new();
+        let mut wide: Lane<Label, Vec<Recipe>> = Lane::default();
         for (head, body) in &scc.rules {
             if *head == member {
                 continue;
@@ -106,7 +100,7 @@ impl CubeExecutor {
             if !rs.iter().all(|r| r.without.is_empty()) {
                 return None;
             }
-            wide.entry(*head).or_default().extend(rs);
+            wide.at(*head).extend(rs);
         }
         let mut seeds = Vec::new();
         let mut steps = Vec::new();
@@ -126,7 +120,7 @@ impl CubeExecutor {
                     ) = (input.as_ref(), &columns[..])
                     {
                         let w = self.label(*rel).ok()?;
-                        let recipes = wide.get(&w)?;
+                        let recipes = wide.get(w)?;
                         for r in recipes {
                             let demand = [*r.head.get(*a)?, *r.head.get(*b)?];
                             if demand[0] == demand[1] {
@@ -183,10 +177,10 @@ impl CubeExecutor {
     pub(crate) fn run_continuation(
         &self,
         store: &mut Store,
-        outer: &HashMap<Label, u32>,
+        outer: &Lane<Label, u32>,
         c: &Continuation<'_>,
         rounds: &mut usize,
-    ) -> Result<BTreeMap<Label, Rows>, Refusal> {
+    ) -> Result<Lane<Label, Rows>, Refusal> {
         let resolve = |l: Label, _: usize| lookup(outer, l);
         let mut seed = Rows::new();
         for body in &c.seeds {
@@ -238,10 +232,10 @@ impl CubeExecutor {
         }
         // Egress: the member's rows, and each wide member's witnesses over
         // the final plane projected to its columns.
-        let mut out: BTreeMap<Label, Rows> = BTreeMap::new();
-        out.insert(c.member, Self::decode(store, &full)?.into_iter().collect());
-        for (w, recipes) in &c.wide {
-            let rows = out.entry(*w).or_default();
+        let mut out: Lane<Label, Rows> = Lane::default();
+        out.put(c.member, Self::decode(store, &full)?.into_iter().collect());
+        for (w, recipes) in c.wide.iter() {
+            let rows = out.at(w);
             for r in recipes {
                 let planes = vec![&full; operands(r)];
                 let (atoms, presence) = split(r, &planes);
