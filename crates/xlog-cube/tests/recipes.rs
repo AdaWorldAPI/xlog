@@ -185,8 +185,10 @@ fn ordering_compare_stays_refused() {
     assert!(refused(&rep, "h"), "ran: {:?}", rep.ran);
 }
 
+/// A join over a derived wide head reads its rows: `w = {(1, 2, 3)}` and
+/// `a(3, 4)` give `h = {(1, 4)}`; `a(1, 2)` does not start at 3.
 #[test]
-fn join_over_a_wide_relation_stays_refused() {
+fn a_join_over_a_wide_head_reads_its_rows() {
     let src = r#"
         pred a(u32, u32).
         pred b(u32, u32).
@@ -197,8 +199,9 @@ fn join_over_a_wide_relation_stays_refused() {
     "#;
     let a: &[(u32, u32)] = &[(1, 2), (3, 4)];
     let b: &[(u32, u32)] = &[(2, 3)];
-    let (_, rep) = run(src, &[], &[("a", a), ("b", b)]);
-    assert!(refused(&rep, "h"), "ran: {:?}", rep.ran);
+    let (ex, rep) = run(src, &[], &[("a", a), ("b", b)]);
+    assert!(!refused(&rep, "h"), "{:?}", rep.refused);
+    assert_eq!(rows(&ex, "h"), set(&[[1, 4]]));
 }
 
 /// An empty wide head is still wide: `sg_witness` has no rows when

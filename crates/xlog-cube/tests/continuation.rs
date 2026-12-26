@@ -265,12 +265,11 @@ fn a_wide_head_dropping_a_variable_is_refused_as_the_row_loop_refuses_it() {
     assert_eq!(refusals(&cont), refusals(&rows));
 }
 
-/// FAILS IF: a wide member whose head repeats a body variable is run by the
-/// continuation instead of being refused as the row loop refuses it.
+/// FAILS IF: a wide member whose head repeats a body variable answers
+/// differently on the continuation and on the row loop. The head still names
+/// every variable, so its rows are its witnesses.
 #[test]
-fn a_wide_head_repeating_a_variable_is_refused_as_the_row_loop_refuses_it() {
-    // `w` names Y twice; every body variable (X, Y) is still named, so only
-    // the repetition is at stake.
+fn a_wide_head_repeating_a_variable_agrees_on_both_paths() {
     let src = r#"
         pred e1_seed(u32, u32).
         pred e1(u32, u32).
@@ -278,20 +277,23 @@ fn a_wide_head_repeating_a_variable_is_refused_as_the_row_loop_refuses_it() {
         pred e3(u32, u32).
         pred w(u32, u32, u32).
         e1(X, Y) :- e1_seed(X, Y).
-        e1(X, Y) :- w(X, Y, Q).
+        e1(Y, X) :- w(X, Y, Q).
         w(X, Y, Y) :- e1(X, Y), e3(X, Y).
     "#;
-    let ((_, cont), (_, rows)) = both_paths(src, "e1", &WIDE_INPUTS);
-    assert!(
-        cont.continued.is_empty(),
-        "the continuation must not admit it"
-    );
-    assert_eq!(refusals(&cont), refusals(&rows));
-    assert!(
-        !rows.refused.is_empty(),
-        "the row loop refuses it: {:?}",
-        rows.refused
-    );
+    let inputs: [(&str, &[(u32, u32)]); 3] = [
+        ("e1_seed", &[(1, 2), (5, 6)]),
+        ("e2", &[]),
+        ("e3", &[(1, 2), (2, 1), (6, 5)]),
+    ];
+    let ((ex, cont), (forced, rows_loop)) = both_paths(src, "e1", &inputs);
+    assert_eq!(cont.continued, ["e1"]);
+    assert!(rows_loop.continued.is_empty());
+    for (ex, r) in [(&ex, &cont), (&forced, &rows_loop)] {
+        assert!(r.refused.is_empty(), "{:?}", r.refused);
+        // (1,2) turns to (2,1), which turns back; (5,6) is not in e3.
+        assert_eq!(rows(ex, "w"), [vec![1, 2, 2], vec![2, 1, 1]].into());
+        assert_eq!(rows(ex, "e1"), [vec![1, 2], vec![2, 1], vec![5, 6]].into());
+    }
 }
 
 /// FAILS IF: tightening the wide-head admission also turns away the shapes
