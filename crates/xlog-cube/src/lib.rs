@@ -1209,6 +1209,11 @@ impl CubeExecutor {
                             }
                             _ => {}
                         }
+                        // Recipes hold the rules alone: a head with stated facts
+                        // is read by its rows.
+                        if put.contains_key(&head) {
+                            store.recipes.remove(&head);
+                        }
                         // A non-recursive derived binary head whose every rule
                         // is a recipe, with no facts put for it, stays a recipe.
                         let recipes = if scc.recursive || put.contains_key(&head) {

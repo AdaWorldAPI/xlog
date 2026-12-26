@@ -220,6 +220,30 @@ fn stated_and_unsupplied_wide_relations() {
     assert!(rows(&ex, "g").is_empty());
 }
 
+/// Facts stated for a wide head reach a reader that only projects or filters
+/// it, not just one that joins it.
+#[test]
+fn stated_wide_facts_reach_a_projection() {
+    let src = r#"
+        pred e(u32, u32). pred w(u32, u32, u32).
+        pred p(u32, u32). pred q(u32, u32). pred f(u32, u32). pred v(u32, u32, u32).
+        pred o(u32).
+        w(X, Y, Z) :- e(X, Y), e(Y, Z).
+        p(X, Z) :- w(X, Y, Z).
+        q(Z, Y) :- w(X, Y, Z).
+        f(X, Y) :- w(X, Y, 1).
+        v(Z, Y, X) :- w(X, Y, Z).
+        o(X) :- w(X, Y, Z).
+    "#;
+    let ex = run(src, &[("e", &[(1, 2), (2, 3)])], &[("w", &[[7, 7, 1]])]);
+    assert_eq!(rows(&ex, "w"), set(&[[1, 2, 3], [7, 7, 1]]));
+    assert_eq!(rows(&ex, "p"), set(&[[1, 3], [7, 1]]));
+    assert_eq!(rows(&ex, "q"), set(&[[1, 7], [3, 2]]));
+    assert_eq!(rows(&ex, "f"), set(&[[7, 7]]));
+    assert_eq!(rows(&ex, "v"), set(&[[1, 7, 7], [3, 2, 1]]));
+    assert_eq!(rows(&ex, "o"), set(&[[1], [7]]));
+}
+
 /// The limits, each refused by name and never answered in part: more rows
 /// than the tile has positions, more than eight variables, and a wide member
 /// of the reader's own recursive component. One row fewer still runs.
