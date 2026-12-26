@@ -384,7 +384,7 @@ struct Given {
     set: Option<Vec<u32>>,
     /// More than two columns ([`CubeExecutor::put_rows`]): the width and the
     /// distinct rows.
-    wide: Option<(usize, Rows)>,
+    wide: Option<(usize, Vec<Vec<u32>>)>,
     /// No column ([`CubeExecutor::put_truth`]).
     truth: Option<bool>,
 }
@@ -546,7 +546,7 @@ impl Recipe {
 
 impl Store {
     /// Add binary rows as a cube relation; `None` for rows of another arity.
-    fn add(&mut self, rows: &Rows) -> Result<Option<u32>, CubeRefusal> {
+    fn add(&mut self, rows: &[&[u32]]) -> Result<Option<u32>, CubeRefusal> {
         let Some(pairs) = binary(rows) else {
             return Ok(None);
         };
@@ -586,11 +586,10 @@ impl Store {
 
     /// Add a head's rows: a head wider than two as an n-ary relation (its id
     /// tagged [`WIDE`]), any other as [`Store::add`].
-    fn add_head(&mut self, l: Label, rows: &Rows) -> Result<Option<u32>, CubeRefusal> {
+    fn add_head(&mut self, l: Label, rows: &[&[u32]]) -> Result<Option<u32>, CubeRefusal> {
         match self.wide.get(l) {
             Some(&k) => {
-                let refs: Vec<&[u32]> = rows.iter().map(Vec::as_slice).collect();
-                let id = self.cube.add_nary_relation(&self.table, k, &refs)?;
+                let id = self.cube.add_nary_relation(&self.table, k, rows)?;
                 Ok(Some(WIDE | id))
             }
             None => self.add(rows),
@@ -598,7 +597,7 @@ impl Store {
     }
 
     /// Give a joined wide relation its pair relations.
-    fn index_rows(&mut self, l: Label, id: u32, rows: &Rows) -> Result<(), CubeRefusal> {
+    fn index_rows(&mut self, l: Label, id: u32, rows: &[&[u32]]) -> Result<(), CubeRefusal> {
         if id & WIDE == 0 || !self.joined.has(l) || self.by_row.has(WideId(id)) {
             return Ok(());
         }
@@ -714,7 +713,7 @@ impl CubeExecutor {
     /// row counts once, as in XLOG. [`Self::execute_plan`] refuses rows of
     /// another width than the plan's ([`PlanRefusal::RowWidth`]).
     pub fn put_rows(&mut self, name: &str, width: usize, rows: &[&[u32]]) {
-        let rows = rows.iter().map(|r| r.to_vec()).collect();
+        let rows = distinct(rows.iter().map(|r| r.to_vec()));
         self.put(name).wide = Some((width, rows));
     }
 
@@ -947,17 +946,16 @@ impl CubeExecutor {
         }
         let (_, given) = self.host.iter().find(|(n, _)| n == name)?;
         if let Some(ids) = &given.set {
-            let rows: Rows = ids.iter().map(|&i| vec![i]).collect();
-            return Some(rows.into_iter().collect());
+            return Some(distinct(ids.iter().map(|&i| vec![i])));
         }
         if let Some((_, rows)) = &given.wide {
-            return Some(rows.iter().cloned().collect());
+            return Some(rows.clone());
         }
         if let Some(holds) = given.truth {
-            return Some(truth_rows(holds).into_iter().collect());
+            return Some(truth_rows(holds));
         }
         let pairs = given.pairs.as_ref()?;
-        Some(pairs_to_rows(pairs).into_iter().collect())
+        Some(pairs_to_rows(pairs))
     }
 
     /// Run every SCC of every stratum, in order, on one cube.
@@ -1126,7 +1124,7 @@ impl CubeExecutor {
             .map(|(i, (id, _))| (*id, i as u32))
             .collect();
         // Wide base relations: the rows given, or none.
-        let no_rows = Rows::new();
+        let no_rows = Vec::new();
         let given = host().filter_map(|(l, given)| {
             let (k, rows) = given.wide.as_ref()?;
             Some((l, *k, rows))
@@ -1134,8 +1132,9 @@ impl CubeExecutor {
         let unsupplied = self.empty_wide.iter().map(|(l, &k)| (l, k, &no_rows));
         for (l, k, rows) in given.chain(unsupplied).filter(|&(l, ..)| !derived.has(l)) {
             store.wide.put(l, k);
-            if let Some(id) = store.add_head(l, rows).map_err(PlanRefusal::Cube)? {
-                store.index_rows(l, id, rows).map_err(PlanRefusal::Cube)?;
+            let rows = refs(rows);
+            if let Some(id) = store.add_head(l, &rows).map_err(PlanRefusal::Cube)? {
+                store.index_rows(l, id, &rows).map_err(PlanRefusal::Cube)?;
                 current.put(l, id);
             }
         }
@@ -1185,8 +1184,8 @@ impl CubeExecutor {
                     let given = self.given(m);
                     let rows = match (&given.set, &given.wide) {
                         (Some(ids), _) => ids.iter().map(|&i| vec![i]).collect(),
-                        (None, Some((_, rows))) => rows.clone(),
-                        (None, None) => pairs_to_rows(given.pairs.as_ref()?),
+                        (None, Some((_, rows))) => rows.iter().cloned().collect(),
+                        (None, None) => pairs_to_rows(given.pairs.as_ref()?).into_iter().collect(),
                     };
                     Some((m, rows))
                 })
@@ -1230,7 +1229,9 @@ impl CubeExecutor {
                 let outcome = if let Err(e) = grounded {
                     Err(e)
                 } else if let Ok(Grounded::Truth(h, holds)) = grounded {
-                    Ok([(h, truth_rows(holds))].into_iter().collect())
+                    Ok([(h, truth_rows(holds).into_iter().collect())]
+                        .into_iter()
+                        .collect())
                 } else if scc.rules.is_empty() {
                     // A false atom in every rule: only stored facts are left.
                     Ok(scc
@@ -1263,7 +1264,7 @@ impl CubeExecutor {
                     for (h, e) in heads.into_iter() {
                         match store.cube.set_mask(&store.table, &e) {
                             Ok(mask) => {
-                                out.put(h, mask_rows(&store, &mask));
+                                out.put(h, mask_rows(&store, &mask).into_iter().collect());
                                 store.exprs.put(h, e);
                                 routed.push((h, route));
                             }
@@ -1352,11 +1353,12 @@ impl CubeExecutor {
                         };
                         if let Some(list) = recipes {
                             store.deferred.put(head, list);
-                        } else if let Some(id) =
-                            store.add_head(head, &rows).map_err(PlanRefusal::Cube)?
+                        } else if let Some(id) = store
+                            .add_head(head, &refs(&rows))
+                            .map_err(PlanRefusal::Cube)?
                         {
                             store
-                                .index_rows(head, id, &rows)
+                                .index_rows(head, id, &refs(&rows))
                                 .map_err(PlanRefusal::Cube)?;
                             current.put(head, id);
                         }
@@ -1701,14 +1703,14 @@ impl CubeExecutor {
                     .collect();
                 grew |= !new.is_empty();
                 all.extend(new.iter().cloned());
-                let add = |store: &mut Store, rows: &Rows| {
+                let add = |store: &mut Store, rows: Vec<&[u32]>| {
                     store
-                        .add_head(m, rows)
+                        .add_head(m, &rows)
                         .map_err(Refusal::Cube)?
                         .ok_or(Refusal::NotBinary(m))
                 };
-                delta_ids.put(m, add(store, &new)?);
-                current.put(m, add(store, all)?);
+                delta_ids.put(m, add(store, refs(&new))?);
+                current.put(m, add(store, refs(&*all))?);
             }
             if !grew {
                 return Ok(full);
@@ -2320,9 +2322,8 @@ impl CubeExecutor {
                 .map_err(|_| PlanRefusal::Cube(CubeRefusal::UnknownRel(u32::from(l))))?;
             produced.put(l, rows.into_iter().collect());
         }
-        let rows = produced.get(l).cloned().unwrap_or_default();
         store
-            .add(&rows)
+            .add(&refs(produced.get(l).into_iter().flatten()))
             .map_err(PlanRefusal::Cube)?
             .ok_or(PlanRefusal::Cube(CubeRefusal::UnknownRel(u32::from(l))))
     }
@@ -2337,9 +2338,7 @@ impl CubeExecutor {
         }
         if let ([_], Some(set)) = (&r.head[..], r.only_set()) {
             let mask = store.cube.set_mask(&store.table, &set);
-            return Ok(mask_rows(store, &mask.map_err(Refusal::Cube)?)
-                .into_iter()
-                .collect());
+            return Ok(mask_rows(store, &mask.map_err(Refusal::Cube)?));
         }
         if let [u] = r.head[..] {
             // One column: the positions of `u` with a partner in some atom.
@@ -2359,7 +2358,7 @@ impl CubeExecutor {
                     mask[x / 64] |= u64::from(row.iter().any(|&w| w != 0)) << (x % 64);
                 }
             }
-            return Ok(mask_rows(store, &mask).into_iter().collect());
+            return Ok(mask_rows(store, &mask));
         }
         let guards = Self::guards(store, r, &r.without)?;
         Self::head_rows(store, r, &r.atoms, &negation::operands(&guards))
@@ -2821,9 +2820,9 @@ fn eq_const(predicate: &Expr) -> Result<(usize, u32), Refusal> {
 }
 
 /// A set head's rows: one `[id]` per position of `mask`.
-fn mask_rows(store: &Store, mask: &[u64]) -> Rows {
+fn mask_rows(store: &Store, mask: &[u64]) -> Vec<Vec<u32>> {
     let Ok(map) = store.table.map(&store.table.seal(), TILE) else {
-        return Rows::new();
+        return Vec::new();
     };
     map.globals()
         .iter()
@@ -2865,7 +2864,7 @@ fn together<'a, T>(seeds: &mut Vec<(&'a str, Vec<T>)>, name: &'a str, row: T) {
 }
 
 /// A zero-column relation's rows: the empty row, or none.
-fn truth_rows(holds: bool) -> Rows {
+fn truth_rows(holds: bool) -> Vec<Vec<u32>> {
     holds.then(Vec::new).into_iter().collect()
 }
 
@@ -2873,18 +2872,31 @@ fn lookup(ids: &Lane<Label, u32>, l: Label) -> Result<u32, Refusal> {
     ids.get(l).copied().ok_or(Refusal::NotBinary(l))
 }
 
+/// Rows read in place.
+fn refs<'a>(rows: impl IntoIterator<Item = &'a Vec<u32>>) -> Vec<&'a [u32]> {
+    rows.into_iter().map(Vec::as_slice).collect()
+}
+
 /// Rows as pairs, when every row has two columns.
-fn binary(rows: &Rows) -> Option<Vec<(u32, u32)>> {
+fn binary(rows: &[&[u32]]) -> Option<Vec<(u32, u32)>> {
     rows.iter()
-        .map(|r| match r.as_slice() {
+        .map(|r| match r {
             [a, b] => Some((*a, *b)),
             _ => None,
         })
         .collect()
 }
 
-fn pairs_to_rows(pairs: &[(u32, u32)]) -> Rows {
-    pairs.iter().map(|&(a, b)| vec![a, b]).collect()
+/// Rows in order, each once.
+fn distinct(rows: impl Iterator<Item = Vec<u32>>) -> Vec<Vec<u32>> {
+    let mut rows: Vec<Vec<u32>> = rows.collect();
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
+fn pairs_to_rows(pairs: &[(u32, u32)]) -> Vec<Vec<u32>> {
+    distinct(pairs.iter().map(|&(a, b)| vec![a, b]))
 }
 
 fn kind(n: &RirNode) -> &'static str {

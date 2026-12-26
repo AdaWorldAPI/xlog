@@ -155,7 +155,7 @@ impl CubeExecutor {
                         let id = store.cube.add_set(&store.table, &ids);
                         Negated::Set(SetExpr::Set(id.map_err(Refusal::Cube)?))
                     } else {
-                        let id = store.add(&rows.into_iter().collect());
+                        let id = store.add(&crate::refs(&rows));
                         let id = id.map_err(Refusal::Cube)?;
                         Negated::Pair(id.ok_or(Refusal::NegatedWidth(vars.len()))?)
                     }

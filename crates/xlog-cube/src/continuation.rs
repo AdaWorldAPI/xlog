@@ -187,7 +187,7 @@ impl CubeExecutor {
             seed.extend(self.rule(store, &resolve, body)?);
         }
         let id = store
-            .add(&seed)
+            .add(&crate::refs(&seed))
             .map_err(Refusal::Cube)?
             .ok_or(Refusal::NotBinary(c.member))?;
         let mut full = store
