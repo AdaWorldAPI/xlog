@@ -479,19 +479,28 @@ fn a_diagonal_join_side_is_refused() {
     assert_eq!(report.refused.len(), 1, "{report:?}");
 }
 
-/// Pairs given for a three-column relation are refused by name. Read as "no
+/// Anything but three columns given for `t` is refused by name. Read as "no
 /// rows were given", they would make the relation silently empty.
 #[test]
 fn rows_of_the_wrong_width_are_refused() {
-    let mut c = Compiler::new();
-    let plan = c.compile("d(X) :- t(X,Y,X).").expect("compile");
-    let mut ex = CubeExecutor::new();
-    for (name, id) in c.rel_ids() {
-        ex.register_relation(*id, name);
+    type Put = fn(&mut CubeExecutor);
+    let puts: [Put; 4] = [
+        |ex| ex.put_relation("t", &[(1, 1)]),
+        |ex| ex.put_set("t", &[1]),
+        |ex| ex.put_truth("t", true),
+        |ex| ex.put_rows("t", 4, &[&[1, 1, 1, 1]]),
+    ];
+    for put in puts {
+        let mut c = Compiler::new();
+        let plan = c.compile("d(X) :- t(X,Y,X).").expect("compile");
+        let mut ex = CubeExecutor::new();
+        for (name, id) in c.rel_ids() {
+            ex.register_relation(*id, name);
+        }
+        put(&mut ex);
+        assert_eq!(
+            ex.execute_plan(&plan).unwrap_err(),
+            PlanRefusal::RowWidth("t".to_string())
+        );
     }
-    ex.put_relation("t", &[(1, 1)]);
-    assert_eq!(
-        ex.execute_plan(&plan).unwrap_err(),
-        PlanRefusal::RowWidth("t".to_string())
-    );
 }
