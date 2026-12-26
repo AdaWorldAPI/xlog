@@ -348,3 +348,40 @@ fn wide_joins_agree_with_nested_loops() {
     }
     assert!(full > 30, "{full} rounds with every answer non-empty");
 }
+
+/// A repeated variable in a wide atom inside a join: only the rows whose two
+/// columns agree take part.
+#[test]
+fn a_repeated_variable_inside_a_join_selects_rows() {
+    let src = r#"
+        pred t(u32, u32, u32). pred e(u32, u32). pred h(u32, u32).
+        h(X, Z) :- t(X, Y, X), e(Y, Z).
+    "#;
+    let ex = run(
+        src,
+        &[("e", &[(5, 8), (6, 9)])],
+        &[("t", &[[1, 5, 1], [2, 5, 3], [4, 6, 4]])],
+    );
+    assert_eq!(rows(&ex, "h"), set(&[[1, 8], [4, 9]]));
+}
+
+/// A derived head over a wide atom is substituted into its readers, a wide
+/// one included: the hidden row and the constant do not count as variables
+/// the reader's head drops, so the head never has to be stored first.
+#[test]
+fn a_head_over_a_wide_atom_is_substituted() {
+    let src = r#"
+        pred t(u32, u32, u32). pred e(u32, u32).
+        pred pick(u32, u32). pred kept(u32, u32, u32).
+        pick(A, C) :- t(A, 11, C).
+        kept(A, C, F) :- pick(A, C), e(C, F).
+    "#;
+    let (ex, r) = try_run(
+        src,
+        &[("e", &[(3, 8)])],
+        &[("t", &[[1, 11, 3], [2, 12, 3]])],
+    );
+    let r = r.expect("plan");
+    assert_eq!(rows(&ex, "kept"), set(&[[1, 3, 8]]));
+    assert!(r.reingested.is_empty(), "{:?}", r.reingested);
+}
