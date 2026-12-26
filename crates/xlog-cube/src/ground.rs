@@ -3,7 +3,8 @@
 //! A zero-column relation is one truth bit: it holds or it does not. XLOG
 //! compiles it to a scan of width 0. A positive one joins on no keys. A
 //! negated ground atom (`not rain()`, `not e(1, 2)`) becomes an anti-join of
-//! the body with the atom, both carrying one made-up constant column.
+//! the body with the atom, both carrying one made-up constant column. Two
+//! atoms that share no variable may be joined on such a column too.
 //!
 //! Every relation such an atom reads belongs to an earlier component, so its
 //! truth is known before the rule runs. This module evaluates it there and
@@ -91,6 +92,28 @@ fn negated_ground(n: &RirNode) -> Option<(&RirNode, &[ProjectExpr], &RirNode)> {
         && left_keys.as_slice() == [plain.len()]
         && right_keys.as_slice() == [0])
     .then_some((body, plain, atom))
+}
+
+/// The two sides of a join that share no variable. XLOG writes it with no
+/// keys, or with one made-up constant column on each side as the key.
+fn product(n: &RirNode) -> Option<(&RirNode, &RirNode)> {
+    let RirNode::Join {
+        left,
+        right,
+        left_keys,
+        right_keys,
+        join_type: JoinType::Inner,
+    } = n
+    else {
+        return None;
+    };
+    if left_keys.is_empty() {
+        return Some((left, right));
+    }
+    let (l, lp, a) = marked(left)?;
+    let (r, rp, b) = marked(right)?;
+    (a == b && left_keys.as_slice() == [lp.len()] && right_keys.as_slice() == [rp.len()])
+        .then_some((l, r))
 }
 
 /// Whether a body has an atom this module evaluates.
@@ -316,17 +339,12 @@ impl CubeExecutor {
             RirNode::ChainJoin { fallback, .. } | RirNode::MultiWayJoin { fallback, .. } => {
                 return self.holds(store, current, fallback)
             }
-            // Two bodies that share no variable: both must have an answer.
-            RirNode::Join {
-                left,
-                right,
-                left_keys,
-                join_type: JoinType::Inner,
-                ..
-            } if left_keys.is_empty() => {
-                return Ok(self.holds(store, current, left)? & self.holds(store, current, right)?)
-            }
             _ => {}
+        }
+        if let Some((left, right)) = product(node) {
+            // Both must have an answer, and both are asked: a refused side
+            // refuses the body.
+            return Ok(self.holds(store, current, left)? & self.holds(store, current, right)?);
         }
         if has_ground_atom(node, &arity) {
             return match self.ground(store, current, node, &arity)? {

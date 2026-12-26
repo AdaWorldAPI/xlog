@@ -474,3 +474,26 @@ fn small_heads_agree_with_nested_loops() {
     assert!(full > 20, "{full} rounds with non-empty answers");
     assert!(truths.iter().all(|&t| t > 10), "{truths:?}");
 }
+
+/// Atoms sharing no variable: the head holds only when each has a row.
+#[test]
+fn independent_atoms_must_all_have_a_row() {
+    let src = r#"
+        pred e(u32, u32). pred s(u32). pred a(). pred b(). pred two(). pred mixed().
+        two() :- a(), b().
+        mixed() :- s(X), e(Y, Z).
+    "#;
+    for (l, r) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (ex, report) = run(
+            src,
+            Input {
+                truths: &[("a", l), ("b", r)],
+                sets: &[("s", if l { &[4] } else { &[] })],
+                pairs: &[("e", if r { &[(1, 2)] } else { &[] })],
+            },
+        );
+        all_ran(&report);
+        assert_eq!(holds(&ex, "two"), l && r, "{l} {r}");
+        assert_eq!(holds(&ex, "mixed"), l && r, "{l} {r}");
+    }
+}
