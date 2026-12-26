@@ -59,15 +59,14 @@
 //! - `Project { Filter { join tree, col != col ∧ … }, columns }`: one
 //!   conjunctive body, each `!=` a distinctness pair the cube clears inside
 //!   its walk. A two-column head is the demanded projection
-//!   (`Cube::body_pair`); a head keeping every body variable is the
-//!   witnesses (`Cube::materialize_distinct_witnesses`). A wide head that
-//!   drops a variable is refused.
+//!   (`Cube::body_pair`); a wider head is its distinct rows, the variables
+//!   it leaves out asked for one witness (`Cube::materialize_kept_over`).
 //!
 //! A relation of more than two columns, given with [`CubeExecutor::put_rows`]
 //! or derived, may be joined and filtered. In a body its row is a variable of
 //! its own, and each column a pair relation `(row, value)`, so the columns of
 //! one row stay together. The rows are distinct, so the columns determine the
-//! row: it adds no answers and a head need not name it. The row takes one of
+//! row and it adds no answers. The row takes one of
 //! the body's eight variables, and a joined relation may have at most as many
 //! rows as the tile has positions (256); past either limit the rule is
 //! refused. A filter may be any conjunction of `col == col`, `col != col` and
@@ -132,8 +131,8 @@ use lance_graph_contract::codebook::Codebook;
 use lance_graph_dt64::dr::{LocalMap, MapTable, Width};
 use lance_graph_dt64::AlgebraRef;
 use lance_graph_xlog::cube::{
-    Atom, BodyRefusal, Cube, CubeRefusal, CubeStats, PairAnswer, Restrict, SetExpr, View,
-    MAX_BODY_VARS,
+    Atom, BodyRefusal, Cube, CubeRefusal, CubeStats, PairAnswer, PresenceAtom, Restrict, SetExpr,
+    View, MAX_BODY_VARS,
 };
 use lance_graph_xlog::lens::word_of;
 use xlog_core::{AggOp, RelId};
@@ -248,9 +247,6 @@ pub enum Refusal {
     Unfold(&'static str),
     /// A filter other than `col != col` over a join.
     JoinFilter,
-    /// A wide head keeping only some of its body's variables: its answer
-    /// would be a projection of witnesses, which is not built.
-    Existential,
     /// A wide relation read without a recipe: one of its rules did not
     /// flatten to a conjunctive body.
     NoRecipe(Label),
@@ -304,7 +300,6 @@ impl fmt::Display for Refusal {
             Refusal::Deferred(l, why) => write!(f, "label {l} must be a relation: {why}"),
             Refusal::Unfold(why) => write!(f, "substitution refused: {why}"),
             Refusal::JoinFilter => write!(f, "filter over a join other than `col != col`"),
-            Refusal::Existential => write!(f, "wide head keeping only some body variables"),
             Refusal::NoRecipe(l) => write!(f, "wide relation (label {l}) has no recipe"),
             Refusal::NegatedMember(l) => {
                 write!(f, "negates label {l}, a member of its own recursive SCC")
@@ -506,10 +501,6 @@ struct Recipe {
     /// variable is a restriction.
     without: Vec<Without>,
     head: Vec<u8>,
-    /// Variables the others determine: the row of a wide atom (its rows are
-    /// distinct, so its columns name it) and a variable held to a constant. A
-    /// head may leave them out and still have one row per witness.
-    implied: Vec<u8>,
 }
 
 impl Recipe {
@@ -525,17 +516,6 @@ impl Recipe {
             set
         } else {
             SetExpr::and_not(set.clone(), set)
-        })
-    }
-
-    /// Whether the head names every body variable the others do not imply:
-    /// the only wide head whose rows are the body's witnesses. A head that
-    /// drops another variable would be a projection of witnesses, which is
-    /// not built (`Refusal::Existential`).
-    fn keeps_every_variable(&self) -> bool {
-        (0..self.k).all(|v| {
-            let is = |x: &u8| usize::from(*x) == v;
-            self.head.iter().any(is) || self.implied.iter().any(is)
         })
     }
 }
@@ -2123,7 +2103,6 @@ impl CubeExecutor {
             let mut k = k0;
             let mut atoms = Vec::new();
             let mut restrict = Vec::new();
-            let mut implied = Vec::new();
             for &(c, v) in &constants {
                 let var = var(class[c])?;
                 let set = *store.singletons.get(&v).ok_or(Refusal::Constant)?;
@@ -2131,7 +2110,6 @@ impl CubeExecutor {
                     var,
                     set: SetExpr::Set(set),
                 });
-                implied.push(var);
             }
             let mut without = Vec::new();
             for (n, columns) in &negated {
@@ -2179,7 +2157,6 @@ impl CubeExecutor {
                     // pair relation of that row and the column's value.
                     let row = var(k)?;
                     k += 1;
-                    implied.push(row);
                     for (c, &rel) in store.columns_of(resolve(*label, i)?)?.iter().enumerate() {
                         atoms.push(Atom {
                             rel,
@@ -2228,9 +2205,6 @@ impl CubeExecutor {
                                 vars: [var(map[usize::from(x)])?, var(map[usize::from(y)])?],
                             });
                         }
-                        for &x in &r.implied {
-                            implied.push(var(map[usize::from(x)])?);
-                        }
                         for rs in &r.restrict {
                             restrict.push(Restrict {
                                 var: var(map[usize::from(rs.var)])?,
@@ -2250,7 +2224,6 @@ impl CubeExecutor {
                     .iter()
                     .map(|&c| var(class[c]))
                     .collect::<Result<_, _>>()?,
-                implied,
             });
             // Next choice; an empty list means the atom has no rule, so the
             // body has no answer and no recipe.
@@ -2273,7 +2246,7 @@ impl CubeExecutor {
     /// planes and decoded once; heads keeping every variable, the union of
     /// their witnesses.
     fn run_recipes(store: &Store, rs: &[Recipe]) -> Result<Vec<Vec<u32>>, Refusal> {
-        if rs.iter().all(|r| r.head.len() == 2) {
+        if rs.iter().all(|r| matches!(r.head[..], [u, v] if u != v)) {
             let mut acc: Option<PairAnswer> = None;
             for r in rs {
                 let ans = Self::answer(store, r, [r.head[0], r.head[1]])?;
@@ -2316,11 +2289,11 @@ impl CubeExecutor {
     }
 
     /// A recipe's head rows, built here because the head is downloaded: a
-    /// two-column head is the demanded projection ([`Cube::body_pair`]); a
-    /// head keeping every variable is the witnesses. Anything else would
-    /// project witnesses, and is refused.
+    /// head of two variables is the demanded projection
+    /// ([`Cube::body_pair`]), any wider one [`CubeExecutor::head_rows`].
     fn run_recipe(store: &Store, r: &Recipe) -> Result<Vec<Vec<u32>>, Refusal> {
-        if let [u, v] = r.head[..] {
+        if let ([u, v], true) = (&r.head[..], r.head.first() != r.head.last()) {
+            let (u, v) = (*u, *v);
             return Self::decode(store, &Self::answer(store, r, [u, v])?);
         }
         if let ([_], Some(set)) = (&r.head[..], r.only_set()) {
@@ -2349,26 +2322,46 @@ impl CubeExecutor {
             }
             return Ok(mask_rows(store, &mask).into_iter().collect());
         }
-        if !r.keeps_every_variable() {
-            return Err(Refusal::Existential);
-        }
         let guards = Self::guards(store, r, &r.without)?;
+        Self::head_rows(store, r, &r.atoms, &negation::operands(&guards))
+    }
+
+    /// The distinct head rows of a body over `atoms` and `presence`. A
+    /// variable the head leaves out is asked for one witness, so each row is
+    /// built once.
+    fn head_rows(
+        store: &Store,
+        r: &Recipe,
+        atoms: &[Atom],
+        presence: &[PresenceAtom<'_>],
+    ) -> Result<Vec<Vec<u32>>, Refusal> {
+        let mut keep: Vec<u8> = Vec::new();
+        for &v in &r.head {
+            if !keep.contains(&v) {
+                keep.push(v);
+            }
+        }
         let flat = store
             .cube
-            .materialize_witnesses_over(
+            .materialize_kept_over(
                 &store.table,
-                &r.atoms,
-                &negation::operands(&guards),
+                atoms,
+                presence,
                 r.k,
                 &r.distinct,
                 &r.restrict,
+                &keep,
             )
             .map_err(Refusal::CubeBody)?;
-        let rows: Rows = flat
-            .chunks(r.k)
-            .map(|w| r.head.iter().map(|&x| w[usize::from(x)] as u32).collect())
+        let at: Vec<usize> = r
+            .head
+            .iter()
+            .filter_map(|v| keep.iter().position(|x| x == v))
             .collect();
-        Ok(rows.into_iter().collect())
+        Ok(flat
+            .chunks(keep.len())
+            .map(|w| at.iter().map(|&i| w[i] as u32).collect())
+            .collect())
     }
 
     /// Whether a recipe has a witness: whether its projection to the two

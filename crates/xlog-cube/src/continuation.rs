@@ -12,15 +12,14 @@
 //! number of wide members, no rows put for any member, where
 //!
 //! - every wide member's rules flatten to conjunctive bodies over cube
-//!   relations and `b`, each with a head that names every body variable
-//!   (the contract `run_recipe` holds for wide heads);
+//!   relations and `b`, without a negated pair;
 //! - every rule for `b` either reads no member (a seed rule), reads two
 //!   columns of one wide member (`Project { Scan(w), [i, j] }`), or flattens
 //!   to a conjunctive body over cube relations and `b`.
 //!
 //! Every other recursive SCC takes `recursive_scc`. The binary member's rows
 //! are decoded once, after the fixpoint; a wide member's rows are its
-//! recipes' witnesses over the final plane, projected to its columns.
+//! recipes' head rows over the final plane.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -102,16 +101,9 @@ impl CubeExecutor {
                 continue;
             }
             let rs = self.recipes(store, &resolve, body).ok()?;
-            // A wide member's rows are its recipes' witnesses projected to its
-            // columns, which is lawful only when the head keeps every body
-            // variable. `run_recipe` refuses any other wide head; so the
-            // SCC is not admitted here, and the row loop refuses it there.
-            // Declining is decided before anything runs or is added.
-            // The rounds run no negated pair either.
-            if !rs
-                .iter()
-                .all(|r| r.keeps_every_variable() && r.without.is_empty())
-            {
+            // The rounds run no negated pair. Declining is decided before
+            // anything runs or is added.
+            if !rs.iter().all(|r| r.without.is_empty()) {
                 return None;
             }
             wide.entry(*head).or_default().extend(rs);
@@ -253,21 +245,7 @@ impl CubeExecutor {
             for r in recipes {
                 let planes = vec![&full; operands(r)];
                 let (atoms, presence) = split(r, &planes);
-                let flat = store
-                    .cube
-                    .materialize_witnesses_over(
-                        &store.table,
-                        &atoms,
-                        &presence,
-                        r.k,
-                        &r.distinct,
-                        &r.restrict,
-                    )
-                    .map_err(Refusal::CubeBody)?;
-                rows.extend(
-                    flat.chunks(r.k)
-                        .map(|w| r.head.iter().map(|&x| w[usize::from(x)] as u32).collect()),
-                );
+                rows.extend(Self::head_rows(store, r, &atoms, &presence)?);
             }
         }
         Ok(out)

@@ -318,9 +318,10 @@ fn wide_joins_agree_with_nested_loops() {
         at(A, D) :- t(A, 11, C), e(C, D).
         d(A, C) :- t(A, B, C), B != C.
         far(A, F) :- d(A, C), t(C, D, E), e(E, F).
-        pred pick(u32, u32). pred kept(u32, u32, u32).
+        pred pick(u32, u32). pred kept(u32, u32, u32). pred drop(u32, u32, u32).
         pick(A, C) :- t(A, 11, C).
         kept(A, C, F) :- pick(A, C), e(C, F).
+        drop(A, F, C) :- e(A, B), t(B, C, D), e(D, F).
     "#;
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut next = |n: u64| {
@@ -337,13 +338,14 @@ fn wide_joins_agree_with_nested_loops() {
             .collect();
         let e: Vec<(u32, u32)> = (0..size).map(|_| (next(6) + 10, next(6) + 10)).collect();
         let ex = run(src, &[("e", &e)], &[("t", &t)]);
-        let mut want: [BTreeSet<Vec<u32>>; 6] = Default::default();
-        let [mid, twice, at, d, far, kept] = &mut want;
+        let mut want: [BTreeSet<Vec<u32>>; 7] = Default::default();
+        let [mid, twice, at, d, far, kept, drop] = &mut want;
         for &[a, b, c] in &t {
             for &(x, y) in &e {
                 for &(u, v) in &e {
                     if y == a && u == c {
                         mid.insert(vec![x, v]);
+                        drop.insert(vec![x, v, b]);
                     }
                 }
                 if b == 11 && x == c {
@@ -366,7 +368,10 @@ fn wide_joins_agree_with_nested_loops() {
             }
         }
         full += usize::from(want.iter().all(|w| !w.is_empty()));
-        for (name, want) in ["mid", "twice", "at", "d", "far", "kept"].iter().zip(&want) {
+        for (name, want) in ["mid", "twice", "at", "d", "far", "kept", "drop"]
+            .iter()
+            .zip(&want)
+        {
             assert_eq!(&rows(&ex, name), want, "round {round}: {name}");
         }
     }
@@ -408,4 +413,49 @@ fn a_head_over_a_wide_atom_is_substituted() {
     let r = r.expect("plan");
     assert_eq!(rows(&ex, "kept"), set(&[[1, 3, 8]]));
     assert!(r.reingested.is_empty(), "{:?}", r.reingested);
+}
+
+/// Heads that keep some of the variables: of a wide atom's row, of a join whose
+/// dropped part has many witnesses, beside a negated atom, and one variable
+/// twice. A head read by a later rule is the same set.
+#[test]
+fn heads_that_drop_variables() {
+    let src = r#"
+        pred t(u32, u32, u32). pred e(u32, u32). pred f(u32, u32).
+        pred perm(u32, u32, u32). pred some(u32, u32, u32). pred no(u32, u32, u32).
+        pred twice(u32, u32). pred on(u32, u32, u32). pred back(u32, u32).
+        perm(U, Res, P) :- e(U, R), t(R, Res, P).
+        some(A, D, C) :- e(A, B), e(B, C), e(C, D), e(D, F).
+        no(A, B, D) :- e(A, B), e(B, C), e(C, D), not f(C, A).
+        twice(A, A) :- e(A, B).
+        on(U, P, Z) :- perm(U, Res, P), e(P, Z).
+        back(P, U) :- perm(U, Res, P).
+    "#;
+    // 1 and 2 share roles 3 and 4, which grant the same.
+    let e: &[(u32, u32)] = &[(1, 3), (1, 4), (2, 3), (2, 4), (3, 1), (4, 1)];
+    let t: &[[u32; 3]] = &[[3, 50, 1], [4, 50, 1], [4, 51, 9]];
+    let ex = run(src, &[("e", e), ("f", &[(1, 1), (3, 4)])], &[("t", t)]);
+    assert_eq!(
+        rows(&ex, "perm"),
+        set(&[[1, 50, 1], [1, 51, 9], [2, 50, 1], [2, 51, 9]])
+    );
+    let some = [[1, 3, 1], [1, 4, 1], [2, 3, 1], [2, 4, 1]];
+    let odd = [[3, 1, 3], [3, 1, 4], [4, 1, 3], [4, 1, 4]];
+    assert_eq!(rows(&ex, "some"), &set(&some) | &set(&odd));
+    // 1 is cut off at C = 1; 4 loses C = 3 and keeps C = 4.
+    let no = [
+        [2, 3, 3],
+        [2, 3, 4],
+        [2, 4, 3],
+        [2, 4, 4],
+        [3, 1, 1],
+        [4, 1, 1],
+    ];
+    assert_eq!(rows(&ex, "no"), set(&no));
+    assert_eq!(rows(&ex, "twice"), set(&[[1, 1], [2, 2], [3, 3], [4, 4]]));
+    assert_eq!(
+        rows(&ex, "on"),
+        set(&[[1, 1, 3], [1, 1, 4], [2, 1, 3], [2, 1, 4]])
+    );
+    assert_eq!(rows(&ex, "back"), set(&[[1, 1], [1, 2], [9, 1], [9, 2]]));
 }

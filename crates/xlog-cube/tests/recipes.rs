@@ -270,18 +270,20 @@ fn mutual_keeps_every_variable_and_drops_x_equals_y() {
     assert!(!refused(&r, "mutual"), "{:?}", r.refused);
 }
 
-/// A wide head that drops a body variable would need a projection of
-/// witnesses, which is not built: refused, not answered.
+/// A wide head that drops a body variable: one row, however many friends two
+/// people share.
 #[test]
-fn a_wide_head_dropping_a_variable_is_refused() {
+fn a_wide_head_may_drop_a_variable() {
     let src = r#"
         pred friend(u32, u32).
         pred tri(u32, u32, u32).
         tri(X, Y, X) :- friend(X, M), friend(Y, M), X != Y.
     "#;
-    let friend: &[(u32, u32)] = &[(1, 2), (3, 2)];
-    let (_, r) = run(src, &[], &[("friend", friend)]);
-    assert!(refused(&r, "tri"), "ran: {:?}", r.ran);
+    let friend: &[(u32, u32)] = &[(1, 2), (3, 2), (1, 4), (3, 4), (5, 6)];
+    let (ex, r) = run(src, &[], &[("friend", friend)]);
+    assert!(!refused(&r, "tri"), "{:?}", r.refused);
+    let tri = ex.relation("tri").unwrap();
+    assert_eq!(tri, vec![vec![1, 3, 1], vec![3, 1, 3]]);
 }
 
 /// Two `!=` in one body: both pairs are cleared in the walk.
