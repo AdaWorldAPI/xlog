@@ -21,10 +21,13 @@ promise.
 - A program that the CPU backend cannot run yet is refused with a typed reason.
   It never falls back to another backend silently, and it never returns a partial
   answer.
-- State is addressed by the register contract: a value is read at the ordinal its
-  key names, and a set of ids is a presence plane. `BTreeMap`, `BTreeSet`,
-  `HashMap`, and `HashSet` are deprecated in production code, tests, and tools. Do
-  not add one; replace the existing ones.
+- State is addressed by the register contract. A value lane sits beside its key lane
+  and both are read at one ordinal; a value that follows from its key by a rule is
+  computed and not stored; a set of ids is a presence plane; a column is named by its
+  position, never by a string on the execution path; and the join comes last.
+  `BTreeMap`, `BTreeSet`, `HashMap`, and `HashSet` are deprecated in production code,
+  tests, and tools. Do not add one; replace the existing ones. A sorted list searched
+  by key is the same lookup in another container, not a replacement.
 
 ## Execution and Delivery Discipline
 
