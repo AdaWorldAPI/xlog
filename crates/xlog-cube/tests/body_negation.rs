@@ -131,6 +131,21 @@ fn a_one_column_body() {
     assert_eq!(rows(&ex, "any"), BTreeSet::from([vec![]]));
 }
 
+/// `X != X` holds for nothing, in a body of one variable too.
+#[test]
+fn a_variable_differs_from_itself_nowhere() {
+    let src = r#"
+        pred s(u32). pred e(u32, u32). pred p(u32). pred q(u32). pred any().
+        p(X) :- s(X), X != X.
+        q(X) :- s(X), not e(X, 3), X != X.
+        any() :- s(X), X != X.
+    "#;
+    let ex = run(src, &[("s", &[1, 2])], &[("e", &[(1, 3)])], &[]);
+    for head in ["p", "q", "any"] {
+        assert!(rows(&ex, head).is_empty(), "{head}");
+    }
+}
+
 /// Relations of three columns on both sides, and a wide head.
 #[test]
 fn wide_relations() {
