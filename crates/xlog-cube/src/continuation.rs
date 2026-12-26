@@ -271,6 +271,9 @@ fn operands(r: &Recipe) -> usize {
 
 /// A recipe's cube atoms, and its member atoms as presence operands over
 /// `planes` (one per member atom, in order).
+// lance-graph is about to give a presence operand a second form, so `into` is
+// a plain copy before that change and the conversion after it.
+#[allow(clippy::useless_conversion)]
 fn split<'a>(r: &Recipe, planes: &[&'a PairAnswer]) -> (Vec<Atom>, Vec<PresenceAtom<'a>>) {
     let mut atoms = Vec::new();
     let mut presence = Vec::new();
@@ -278,7 +281,7 @@ fn split<'a>(r: &Recipe, planes: &[&'a PairAnswer]) -> (Vec<Atom>, Vec<PresenceA
     for a in &r.atoms {
         if a.rel == OPERAND {
             presence.push(PresenceAtom {
-                plane: planes[i],
+                plane: planes[i].into(),
                 vars: a.vars,
             });
             i += 1;
