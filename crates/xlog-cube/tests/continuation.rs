@@ -234,10 +234,10 @@ const WIDE_INPUTS: [(&str, &[(u32, u32)]); 3] = [
     ("e3", &[(1, 3), (1, 4)]),
 ];
 
-/// FAILS IF: a wide member whose head drops a body variable is run by the
-/// continuation instead of being refused as the row loop refuses it.
+/// FAILS IF: a wide member whose head drops a body variable answers
+/// differently on the continuation and on the row loop.
 #[test]
-fn a_wide_head_dropping_a_variable_is_refused_as_the_row_loop_refuses_it() {
+fn a_wide_head_dropping_a_variable_agrees_on_both_paths() {
     // `w` keeps X and Z but drops Y.
     let src = r#"
         pred e1_seed(u32, u32).
@@ -249,20 +249,22 @@ fn a_wide_head_dropping_a_variable_is_refused_as_the_row_loop_refuses_it() {
         e1(X, Z) :- w(X, Z, Q).
         w(X, Z, Q) :- e1(X, Y), e2(Y, Z), e3(X, Q).
     "#;
-    let ((_, cont), (_, rows)) = both_paths(src, "e1", &WIDE_INPUTS);
+    let ((ex, cont), (ex2, rows)) = both_paths(src, "e1", &WIDE_INPUTS);
     assert!(rows.continued.is_empty());
-    assert!(
-        rows.refused
-            .iter()
-            .any(|(_, why)| why.contains("wide head keeping only some")),
-        "the row loop refuses the existential head: {:?}",
-        rows.refused
-    );
-    assert!(
-        cont.continued.is_empty(),
-        "the continuation must not admit it"
-    );
+    assert_eq!(cont.continued, ["e1"]);
     assert_eq!(refusals(&cont), refusals(&rows));
+    assert!(cont.refused.is_empty(), "{:?}", cont.refused);
+    // e1 = {12, 13, 14}; 1 -> 2 -> 3 and 1 -> 3 -> 4, each with Q in {3, 4}.
+    let mut w = ex.relation("w").unwrap();
+    w.sort();
+    let want = [[1, 3, 3], [1, 3, 4], [1, 4, 3], [1, 4, 4]];
+    assert_eq!(w, want.map(|r| r.to_vec()));
+    for head in ["w", "e1"] {
+        let (mut a, mut b) = (ex.relation(head).unwrap(), ex2.relation(head).unwrap());
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "{head}");
+    }
 }
 
 /// FAILS IF: a wide member whose head repeats a body variable answers
