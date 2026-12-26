@@ -1,0 +1,88 @@
+name: xlog-cube
+
+# `crates/xlog-cube` runs compiled plans on the CPU through lance-graph. It is
+# its own Cargo workspace with its own toolchain, so no `--workspace` command in
+# ci.yml reaches it. This job is separate from the required `production-build`:
+# lance-graph is followed on its `main` branch, and a change there can turn this
+# job red without any change in this repository.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xlog-cube-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cpu-cube:
+    name: cpu-cube
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates/xlog-cube
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+
+      - name: Install the crate's pinned Rust toolchain
+        id: rust
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
+          printf 'version=%s\n' "$channel" >> "$GITHUB_OUTPUT"
+
+      # The crate tracks no Cargo.lock, so each run resolves lance-graph afresh.
+      # Naming the commits makes a red run reproducible.
+      - name: Resolve dependencies and print the upstream commits
+        run: |
+          set -euo pipefail
+          cargo generate-lockfile
+          commits=$(sed -n 's/^source = "git+\(.*\)"$/\1/p' Cargo.lock | sort -u)
+          grep --quiet '/lance-graph?' <<< "$commits"
+          printf '%s\n' "$commits"
+          printf 'Resolved upstream commits:\n```text\n%s\n```\n' "$commits" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            crates/xlog-cube/target
+          key: xlog-cube-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/xlog-cube/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            xlog-cube-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/xlog-cube/Cargo.lock') }}-
+            xlog-cube-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run tests
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          cargo test --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          passed=$(awk '/^test result: ok\./ { n += $4 } END { print n + 0 }' "$RUNNER_TEMP/tests.log")
+          printf 'xlog-cube tests passed: %s\n' "$passed" | tee -a "$GITHUB_STEP_SUMMARY"
+          if ((passed == 0)); then
+            echo 'No test ran.' >&2
+            exit 1
+          fi
