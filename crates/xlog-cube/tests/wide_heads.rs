@@ -167,27 +167,22 @@ fn a_copy_of_a_recursive_wide_head_is_read_by_a_later_rule() {
     assert_eq!(rows(&ex, "pair"), pair);
 }
 
-/// FAILS IF: a join naming a three-column head fails the whole plan instead
-/// of refusing that rule. A recipe leaf is a two-column cube relation, so the
-/// rule is refused by name and every other head still runs.
+/// FAILS IF: a join over a three-column head of a recursive SCC reads it
+/// before its fixpoint, or reads its columns apart. The triangles ending in 3
+/// and 7 go on along `e2`.
 #[test]
-fn a_join_over_a_wide_head_is_refused_not_a_plan_error() {
+fn a_join_over_a_recursive_wide_head_reads_its_final_rows() {
     let src = format!(
         "{STABLE_TRIANGLE_RECURSIVE}
         pred j(u32, u32).
-        j(X, W) :- echo(X, Y, Z), e1(Z, W), e2(W, X).
+        j(X, W) :- echo(X, Y, Z), e2(Z, W).
     "
     );
     let e1: &[(u32, u32)] = &[(1, 2), (1, 3), (2, 3), (5, 6), (6, 7)];
     let e2: &[(u32, u32)] = &[(2, 3), (3, 4), (2, 4), (6, 7), (7, 8)];
     let e3: &[(u32, u32)] = &[(1, 3), (1, 4), (2, 4), (5, 7), (6, 9)];
     let (ex, report) = run(&src, &[("e1", e1), ("e2", e2), ("e3", e3)]);
-    assert_eq!(
-        report.refused,
-        vec![(
-            "j".to_string(),
-            "a body atom wider than two columns is not a recipe leaf".to_string()
-        )]
-    );
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(rows(&ex, "j"), [vec![1, 4], vec![5, 8]].into());
     assert_eq!(rows(&ex, "tri"), triangles(e1, e2, e3));
 }

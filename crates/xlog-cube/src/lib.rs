@@ -44,7 +44,7 @@
 //! row or adds a relation, and the members' rows are built once, after the
 //! fixpoint.
 //!
-//! Admitted rule bodies (binary `u32` relations only):
+//! Admitted rule bodies over binary `u32` relations (other widths below):
 //!
 //! - `Scan(r)`, `Filter { Scan(r), col == const }`, and `Project` over
 //!   either (single-relation bodies: read from the rows recorded for that
@@ -62,6 +62,16 @@
 //!   (`Cube::body_pair`); a head keeping every body variable is the
 //!   witnesses (`Cube::materialize_distinct_witnesses`). A wide head that
 //!   drops a variable is refused.
+//!
+//! A relation of more than two columns, given with [`CubeExecutor::put_rows`]
+//! or derived, may be joined and filtered. In a body its row is a variable of
+//! its own, and each column a pair relation `(row, value)`, so the columns of
+//! one row stay together. The rows are distinct, so the columns determine the
+//! row: it adds no answers and a head need not name it. The row takes one of
+//! the body's eight variables, and a joined relation may have at most as many
+//! rows as the tile has positions (256); past either limit the rule is
+//! refused. A filter may be any conjunction of `col == col`, `col != col` and
+//! `col == const`; a constant restricts its variable to a one-element set.
 //!
 //! A wide head (arity > 2) is kept as recipes, one per rule, when every rule
 //! flattens to a conjunctive body over cube relations. A rule reading two
@@ -196,10 +206,12 @@ pub enum Refusal {
     JoinKey,
     /// A relation the plan reads that is not a binary relation in the cube.
     NotBinary(Label),
-    /// A join or recipe body names a relation wider than two columns. A
-    /// recipe leaf is a two-column cube relation, so such a body does not
-    /// flatten; a single-relation body over a wide head reads it directly.
+    /// A join or filter reads a wide member of its own recursive SCC. A wide
+    /// atom is read through pair relations built once its rows are complete.
     WideAtom,
+    /// A join or filter reads a wide relation with more rows than the tile
+    /// has positions.
+    WideRows(usize),
     /// A one-column atom joined into a body whose relation is no cube set:
     /// a recursive member, or a head that was not routed.
     NotASet(Label),
@@ -250,7 +262,10 @@ impl fmt::Display for Refusal {
             Refusal::JoinKey => write!(f, "join key outside its input"),
             Refusal::NotBinary(l) => write!(f, "label {l} is not a binary relation in the cube"),
             Refusal::WideAtom => {
-                write!(f, "a body atom wider than two columns is not a recipe leaf")
+                write!(f, "a join reads a wide member of its own recursive SCC")
+            }
+            Refusal::WideRows(n) => {
+                write!(f, "a joined wide relation has {n} rows; one tile holds 256")
             }
             Refusal::NotASet(l) => write!(f, "label {l} is a one-column atom with no cube set"),
             Refusal::RecursiveTruth(l) => {
@@ -291,6 +306,10 @@ pub enum PlanRefusal {
     /// The host supplied rows for a magic relation that differ from the seed
     /// the plan carries: they are the demand of another query or program.
     MagicSeedConflict(String),
+    /// The host gave a relation rows of another width than the plan's:
+    /// `put_truth` is for no column, `put_set` for one, `put_relation` for
+    /// two and `put_rows` for more.
+    RowWidth(String),
     /// A seed the plan carries cannot be held by the cube: a value that is
     /// not a `u32` id, or more than two bound arguments.
     MagicSeedUnrepresentable(String),
@@ -304,6 +323,11 @@ pub struct CubeExecutor {
     base: BTreeMap<String, Vec<(u32, u32)>>,
     /// One-column relations given ids ([`Self::put_set`]).
     sets: BTreeMap<String, Vec<u32>>,
+    /// Relations of more than two columns given rows ([`Self::put_rows`]):
+    /// their width and their distinct rows.
+    wide: BTreeMap<String, (usize, Rows)>,
+    /// Registered wide relations nobody supplied: empty, at intake.
+    empty_wide: BTreeMap<String, usize>,
     /// Zero-column relations a host stated ([`Self::put_truth`]).
     truths: BTreeMap<String, bool>,
     /// Registered one-column relations nobody supplied: empty, at intake.
@@ -349,9 +373,23 @@ type Rows = BTreeSet<Vec<u32>>;
 /// position in the body.
 type Resolve<'a> = dyn Fn(Label, usize) -> Result<u32, Refusal> + 'a;
 
-/// A flattened multi-way fallback: scan leaves, each leaf column's variable
-/// class, the projected leaf columns, and each leaf's width (1 or 2).
-type Flat = (Vec<RelId>, Vec<usize>, Vec<usize>, Vec<usize>);
+/// A conjunctive body flattened: its scans in order, joined into one row.
+#[derive(Default)]
+struct Flat {
+    /// The scanned relations, left to right.
+    leaves: Vec<RelId>,
+    /// Each leaf's number of columns.
+    widths: Vec<usize>,
+    /// The variable of every column of the joined row, numbered by first
+    /// appearance.
+    class: Vec<usize>,
+    /// Pairs of columns that must differ.
+    distinct: Vec<(usize, usize)>,
+    /// Columns that must hold a constant.
+    constants: Vec<(usize, u32)>,
+    /// The joined-row columns the body keeps.
+    columns: Vec<usize>,
+}
 
 /// A relation's width in a flattened body. Unknown relations are binary,
 /// which is what every caller that only reads the leaves assumed before.
@@ -393,6 +431,16 @@ struct Store {
     /// The arity of every head wider than two, by label: such a head is held
     /// as a cube n-ary relation (`Store::add_head`).
     wide: HashMap<Label, usize>,
+    /// The wide relations some body joins or filters.
+    joined: BTreeSet<Label>,
+    /// Per joined wide relation (its id, tagged [`WIDE`]), one pair relation
+    /// per column: `(row, value)`. A row is named by the id at its position in
+    /// the map, so a relation with more rows than positions has none; its row
+    /// count is kept for the refusal.
+    by_row: HashMap<u32, Result<Vec<u32>, usize>>,
+    /// Every constant a filter compares with, as a one-element set: empty when
+    /// the constant is no id of the map.
+    singletons: HashMap<u32, u32>,
 }
 
 /// The tag on a cube id that names an n-ary relation (`Cube::add_nary_relation`)
@@ -410,22 +458,22 @@ struct Recipe {
     k: usize,
     distinct: Vec<[u8; 2]>,
     head: Vec<u8>,
+    /// Variables the others determine: the row of a wide atom (its rows are
+    /// distinct, so its columns name it) and a variable held to a constant. A
+    /// head may leave them out and still have one row per witness.
+    implied: Vec<u8>,
 }
 
 impl Recipe {
-    /// Whether the head names every body variable exactly once: the only wide
-    /// head whose rows are the body's witnesses. A head that drops a variable
-    /// would be a projection of witnesses, and one that repeats a variable a
-    /// restriction of them; neither is built (`Refusal::Existential`).
-    fn keeps_each_variable_once(&self) -> bool {
-        let mut seen = vec![false; self.k];
-        for &x in &self.head {
-            match seen.get_mut(usize::from(x)) {
-                Some(s) if !*s => *s = true,
-                _ => return false,
-            }
-        }
-        !seen.contains(&false)
+    /// Whether the head names every body variable the others do not imply:
+    /// the only wide head whose rows are the body's witnesses. A head that
+    /// drops another variable would be a projection of witnesses, which is
+    /// not built (`Refusal::Existential`).
+    fn keeps_every_variable(&self) -> bool {
+        (0..self.k).all(|v| {
+            let is = |x: &u8| usize::from(*x) == v;
+            self.head.iter().any(is) || self.implied.iter().any(is)
+        })
     }
 }
 
@@ -448,6 +496,47 @@ impl Store {
                 Ok(Some(WIDE | id))
             }
             None => self.add(rows),
+        }
+    }
+
+    /// Give a joined wide relation its pair relations.
+    fn index_rows(&mut self, l: Label, id: u32, rows: &Rows) -> Result<(), CubeRefusal> {
+        if id & WIDE == 0 || !self.joined.contains(&l) || self.by_row.contains_key(&id) {
+            return Ok(());
+        }
+        let map = self
+            .table
+            .map(&self.table.seal(), TILE)
+            .map_err(CubeRefusal::Map)?;
+        let ids = map.globals();
+        if rows.len() > ids.len() {
+            self.by_row.insert(id, Err(rows.len()));
+            return Ok(());
+        }
+        let width = self.width(id)?;
+        let columns: Vec<Vec<(u32, u32)>> = (0..width)
+            .map(|c| {
+                rows.iter()
+                    .zip(ids)
+                    .map(|(row, &i)| (i as u32, row[c]))
+                    .collect()
+            })
+            .collect();
+        let rels = columns
+            .iter()
+            .map(|pairs| self.cube.add_relation(&self.table, pairs))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.by_row.insert(id, Ok(rels));
+        Ok(())
+    }
+
+    /// The pair relations of a wide relation. One inside a recursive SCC has
+    /// none: its rows change every round.
+    fn columns_of(&self, id: u32) -> Result<&[u32], Refusal> {
+        match self.by_row.get(&id) {
+            Some(Ok(rels)) => Ok(rels),
+            Some(Err(rows)) => Err(Refusal::WideRows(*rows)),
+            None => Err(Refusal::WideAtom),
         }
     }
 
@@ -504,6 +593,14 @@ impl CubeExecutor {
     /// when their shape allows (see the `sets` module).
     pub fn put_set(&mut self, name: &str, ids: &[u32]) {
         self.sets.insert(name.to_string(), ids.to_vec());
+    }
+
+    /// A relation of `width` columns, more than two, given as rows. A repeated
+    /// row counts once, as in XLOG. [`Self::execute_plan`] refuses rows of
+    /// another width than the plan's ([`PlanRefusal::RowWidth`]).
+    pub fn put_rows(&mut self, name: &str, width: usize, rows: &[&[u32]]) {
+        let rows = rows.iter().map(|r| r.to_vec()).collect();
+        self.wide.insert(name.to_string(), (width, rows));
     }
 
     /// A zero-column relation: whether it holds. One nobody states and no
@@ -740,6 +837,9 @@ impl CubeExecutor {
             let rows: BTreeSet<Vec<u32>> = ids.iter().map(|&i| vec![i]).collect();
             return Some(rows.into_iter().collect());
         }
+        if let Some((_, rows)) = self.wide.get(name) {
+            return Some(rows.iter().cloned().collect());
+        }
         if let Some(&holds) = self.truths.get(name) {
             return Some(truth_rows(holds).into_iter().collect());
         }
@@ -769,6 +869,41 @@ impl CubeExecutor {
         }) {
             return Err(PlanRefusal::MagicSeedMissing(r.name.clone()));
         }
+        // Rows of another width than the plan's would leave the relation empty
+        // under another name.
+        for (rel, name) in &self.registered {
+            let Some(&k) = plan.rel_arities.get(rel) else {
+                continue;
+            };
+            let wrong = self.truths.contains_key(name) && k != 0
+                || self.sets.contains_key(name) && k != 1
+                || self.base.contains_key(name) && k != 2
+                || self.wide.get(name).is_some_and(|(width, rows)| {
+                    *width != k || k <= 2 || rows.iter().any(|r| r.len() != k)
+                });
+            if wrong {
+                return Err(PlanRefusal::RowWidth(name.clone()));
+            }
+        }
+        // The wide relations read by a body that does more than project them.
+        let joined: BTreeSet<Label> = {
+            let mut read = BTreeSet::new();
+            for rule in plan.rules_by_scc.iter().flatten() {
+                let plain = match &rule.body {
+                    RirNode::Project { input, .. } => input.as_ref(),
+                    other => other,
+                };
+                if !matches!(plain, RirNode::Scan { .. }) {
+                    rule.body.visit_referenced_relations(&mut |rel| {
+                        read.insert(rel);
+                    });
+                }
+            }
+            read.iter()
+                .filter(|rel| plan.rel_arities.get(*rel).is_some_and(|&k| k > 2))
+                .filter_map(|rel| self.labels.get(rel).copied())
+                .collect()
+        };
         let none: &[(u32, u32)] = &[];
         let base: Vec<(Label, &[(u32, u32)])> = self
             .base
@@ -778,13 +913,26 @@ impl CubeExecutor {
             .filter_map(|(n, r)| self.vocab.index_of(n).map(|l| (l, r)))
             .collect();
         let rels: Vec<&[(u32, u32)]> = base.iter().map(|(_, r)| *r).collect();
-        let mut ids: Vec<u64> = rels
-            .iter()
-            .flat_map(|r| r.iter().flat_map(|&(a, b)| [u64::from(a), u64::from(b)]))
-            .chain(self.sets.values().flatten().map(|&i| u64::from(i)))
-            .collect();
+        let mut ids: Vec<u64> =
+            rels.iter()
+                .flat_map(|r| r.iter().flat_map(|&(a, b)| [u64::from(a), u64::from(b)]))
+                .chain(self.sets.values().flatten().map(|&i| u64::from(i)))
+                .chain(self.wide.values().flat_map(|(_, rows)| {
+                    rows.iter().flat_map(|r| r.iter().map(|&i| u64::from(i)))
+                }))
+                .collect();
         ids.sort_unstable();
         ids.dedup();
+        if !joined.is_empty() {
+            // A row of a joined wide relation is named by a position, so the
+            // tile is filled with ids nothing else uses. They occur in row
+            // columns only, which no head reads.
+            let used: BTreeSet<u64> = ids.iter().copied().collect();
+            let free = (0..=u64::from(u32::MAX))
+                .rev()
+                .filter(|i| !used.contains(i));
+            ids.extend(free.take(Width::W256.positions().saturating_sub(ids.len())));
+        }
         let map = LocalMap::prepare(Width::W256, &ids).map_err(|_| PlanRefusal::Domain)?;
         let mut table = MapTable::new(1, 1);
         table.advance(1, 1, vec![(TILE, Some(map))]);
@@ -809,7 +957,23 @@ impl CubeExecutor {
                 .filter(|&(_, &k)| k > 2)
                 .filter_map(|(rel, &k)| self.labels.get(rel).map(|l| (*l, k)))
                 .collect(),
+            joined,
+            by_row: HashMap::new(),
+            singletons: HashMap::new(),
         };
+        let mut constants = BTreeSet::new();
+        for rule in plan.rules_by_scc.iter().flatten() {
+            filter_constants(&rule.body, &mut constants);
+        }
+        for v in constants {
+            let known = [v];
+            let member = ids.contains(&u64::from(v));
+            let set = store
+                .cube
+                .add_set(&store.table, if member { &known } else { &[] })
+                .map_err(PlanRefusal::Cube)?;
+            store.singletons.insert(v, set);
+        }
         let mut reingested: Vec<(Label, String)> = Vec::new();
         // One-column relations: stored sets, and the expressions of the
         // heads routed so far (`store.exprs`).
@@ -858,6 +1022,24 @@ impl CubeExecutor {
             .enumerate()
             .map(|(i, (id, _))| (*id, i as u32))
             .collect();
+        // Wide base relations: the rows given, or none.
+        let no_rows = Rows::new();
+        let given = self.wide.iter().map(|(n, (k, rows))| (n, *k, rows));
+        let unsupplied = self.empty_wide.iter().map(|(n, &k)| (n, k, &no_rows));
+        for (name, k, rows) in given.chain(unsupplied) {
+            let Some(l) = self
+                .vocab
+                .index_of(name)
+                .filter(|_| !derived.contains(name.as_str()))
+            else {
+                continue;
+            };
+            store.wide.insert(l, k);
+            if let Some(id) = store.add_head(l, rows).map_err(PlanRefusal::Cube)? {
+                store.index_rows(l, id, rows).map_err(PlanRefusal::Cube)?;
+                current.insert(l, id);
+            }
+        }
         let sccs = self.resolve_sccs(plan);
         // Heads outside the caller's demand, minus heads a host put facts for.
         let undemanded: BTreeSet<Label> = match &self.demanded(plan)? {
@@ -906,9 +1088,10 @@ impl CubeExecutor {
                 .iter()
                 .filter_map(|m| {
                     let name = self.vocab.label(*m)?;
-                    let rows = match self.sets.get(name) {
-                        Some(ids) => ids.iter().map(|&i| vec![i]).collect(),
-                        None => pairs_to_rows(self.base.get(name)?),
+                    let rows = match (self.sets.get(name), self.wide.get(name)) {
+                        (Some(ids), _) => ids.iter().map(|&i| vec![i]).collect(),
+                        (None, Some((_, rows))) => rows.clone(),
+                        (None, None) => pairs_to_rows(self.base.get(name)?),
                     };
                     Some((*m, rows))
                 })
@@ -1038,6 +1221,9 @@ impl CubeExecutor {
                         } else if let Some(id) =
                             store.add_head(head, &rows).map_err(PlanRefusal::Cube)?
                         {
+                            store
+                                .index_rows(head, id, &rows)
+                                .map_err(PlanRefusal::Cube)?;
                             current.insert(head, id);
                         }
                         if !undecoded.contains(&head) {
@@ -1140,6 +1326,7 @@ impl CubeExecutor {
             .keys()
             .chain(self.sets.keys())
             .chain(self.truths.keys())
+            .chain(self.wide.keys())
             .chain(registered.iter().map(|(_, n)| *n))
             .chain(heads);
         for name in names {
@@ -1162,6 +1349,14 @@ impl CubeExecutor {
                     && !self.base.contains_key(*name)
             })
             .map(|(_, name)| (*name).clone())
+            .collect();
+        self.empty_wide = registered
+            .iter()
+            .filter_map(|(rel, name)| Some((*name, *plan.rel_arities.get(*rel)?)))
+            .filter(|(name, k)| {
+                *k > 2 && !derived.contains(*name) && !self.wide.contains_key(*name)
+            })
+            .map(|(name, k)| (name.clone(), k))
             .collect();
         self.empty = registered
             .iter()
@@ -1434,9 +1629,11 @@ impl CubeExecutor {
         // A join with a one-column atom is a semijoin: the body runs as a
         // recipe, the atom restricting its variable (a magic-set seed
         // is such an atom).
+        // So does a join with a wide atom, whose row is a variable of its own.
         let unary = |r: &RelId| store.arity.get(r) == Some(&1);
-        if leaves.iter().any(unary)
-            && !leaves.iter().all(unary)
+        let wide = |r: &RelId| store.arity.get(r).is_some_and(|&k| k > 2);
+        if (leaves.iter().any(unary) && !leaves.iter().all(unary)
+            || leaves.len() > 1 && leaves.iter().any(wide))
             && matches!(
                 body,
                 RirNode::ChainJoin { .. } | RirNode::MultiWayJoin { .. } | RirNode::Project { .. }
@@ -1444,6 +1641,22 @@ impl CubeExecutor {
         {
             let rs = self.recipes(store, resolve, body)?;
             return Self::run_recipes(store, &rs);
+        }
+        // A filter `single` does not read (`!=`, several conditions) is a
+        // recipe too.
+        let filter = match body {
+            RirNode::Project { input, .. } => input.as_ref(),
+            other => other,
+        };
+        if let RirNode::Filter { input, predicate } = filter {
+            if matches!(input.as_ref(), RirNode::Scan { .. })
+                && eq_cols(predicate).is_none()
+                && eq_const(predicate).is_err()
+                && Conjuncts::of(predicate).is_ok()
+            {
+                let rs = self.recipes(store, resolve, body)?;
+                return Self::run_recipes(store, &rs);
+            }
         }
         match body {
             RirNode::Scan { .. } | RirNode::Filter { .. } => self.single(store, resolve, body),
@@ -1454,7 +1667,14 @@ impl CubeExecutor {
                 if columns.len() == 2
                     && matches!(input.as_ref(), RirNode::Scan { rel }
                     if self.label(*rel).is_ok_and(|l| {
-                        store.recipes.get(&l).is_some_and(Option::is_some)
+                        store.recipes.get(&l).and_then(Option::as_ref).is_some_and(|rs| {
+                            // Two columns of one variable are read as rows.
+                            let at = |r: &Recipe, i: usize| match &columns[i] {
+                                ProjectExpr::Column(c) => r.head.get(*c).copied(),
+                                _ => None,
+                            };
+                            rs.iter().all(|r| at(r, 0) != at(r, 1))
+                        })
                     })) =>
             {
                 let RirNode::Scan { rel } = input.as_ref() else {
@@ -1732,7 +1952,14 @@ impl CubeExecutor {
         body: &RirNode,
     ) -> Result<Vec<Recipe>, Refusal> {
         let arity = |rel: RelId| store.arity.get(&rel).copied().unwrap_or(2);
-        let (leaves, class, distinct, columns, widths) = flatten_body(body, &arity)?;
+        let Flat {
+            leaves,
+            widths,
+            class,
+            distinct,
+            constants,
+            columns,
+        } = flatten_body(body, &arity)?;
         // Each leaf's first column in the flattened row.
         let offsets: Vec<usize> = widths
             .iter()
@@ -1760,6 +1987,8 @@ impl CubeExecutor {
                 .max()
                 .unwrap_or(0);
         }
+        // A wide atom binds its row too.
+        widest += widths.iter().filter(|&&w| w > 2).count();
         if count > MAX_EXPANSION {
             return Err(Refusal::Unfold("expansion budget"));
         }
@@ -1774,6 +2003,16 @@ impl CubeExecutor {
             let mut k = k0;
             let mut atoms = Vec::new();
             let mut restrict = Vec::new();
+            let mut implied = Vec::new();
+            for &(c, v) in &constants {
+                let var = var(class[c])?;
+                let set = *store.singletons.get(&v).ok_or(Refusal::Constant)?;
+                restrict.push(Restrict {
+                    var,
+                    set: SetExpr::Set(set),
+                });
+                implied.push(var);
+            }
             let mut pairs = distinct
                 .iter()
                 .map(|&(a, b)| Ok([var(class[a])?, var(class[b])?]))
@@ -1791,6 +2030,23 @@ impl CubeExecutor {
                         var: var(class[offsets[i]])?,
                         set,
                     });
+                    continue;
+                }
+                if widths[i] == 0 {
+                    return Err(Refusal::NoTruth(*label));
+                }
+                if widths[i] > 2 {
+                    // A wide atom: its row is a variable, and each column a
+                    // pair relation of that row and the column's value.
+                    let row = var(k)?;
+                    k += 1;
+                    implied.push(row);
+                    for (c, &rel) in store.columns_of(resolve(*label, i)?)?.iter().enumerate() {
+                        atoms.push(Atom {
+                            rel,
+                            vars: [row, var(class[offsets[i] + c])?],
+                        });
+                    }
                     continue;
                 }
                 let (a, b) = (class[offsets[i]], class[offsets[i] + 1]);
@@ -1826,6 +2082,9 @@ impl CubeExecutor {
                         for &[x, y] in &r.distinct {
                             pairs.push([var(map[usize::from(x)])?, var(map[usize::from(y)])?]);
                         }
+                        for &x in &r.implied {
+                            implied.push(var(map[usize::from(x)])?);
+                        }
                         for rs in &r.restrict {
                             restrict.push(Restrict {
                                 var: var(map[usize::from(rs.var)])?,
@@ -1844,6 +2103,7 @@ impl CubeExecutor {
                     .iter()
                     .map(|&c| var(class[c]))
                     .collect::<Result<_, _>>()?,
+                implied,
             });
             // Next choice; an empty list means the atom has no rule, so the
             // body has no answer and no recipe.
@@ -1936,7 +2196,7 @@ impl CubeExecutor {
             }
             return Ok(mask_rows(store, &mask).into_iter().collect());
         }
-        if !r.keeps_each_variable_once() {
+        if !r.keeps_every_variable() {
             return Err(Refusal::Existential);
         }
         let flat = store
@@ -2044,33 +2304,18 @@ impl CubeExecutor {
     }
 }
 
-/// A conjunctive body flattened: scan leaves, each leaf column's variable,
-/// the distinctness pairs (as leaf columns), and the projected leaf columns.
-type Body = (
-    Vec<RelId>,
-    Vec<usize>,
-    Vec<(usize, usize)>,
-    Vec<usize>,
-    Vec<usize>,
-);
-
-/// A body that is a conjunction of binary atoms: a multi-way join's
-/// fallback, or `Project { Filter { join tree, col != col ∧ … } }`.
-fn flatten_body(body: &RirNode, arity: &Arity<'_>) -> Result<Body, Refusal> {
+/// A conjunctive body: scans joined by inner joins, each join or scan under
+/// any filter of `col == col`, `col != col` and `col == const`, and one
+/// projection to columns at the top.
+fn flatten_body(body: &RirNode, arity: &Arity<'_>) -> Result<Flat, Refusal> {
     match body {
-        // One atom: its two columns are two variables.
-        RirNode::Scan { rel } if arity(*rel) > 2 => Err(Refusal::WideAtom),
-        RirNode::Scan { rel } => Ok((vec![*rel], vec![0, 1], Vec::new(), vec![0, 1], vec![2])),
-        RirNode::Project { input, columns } if matches!(input.as_ref(), RirNode::Scan { .. }) => {
-            let (leaves, class, columns, widths) = flatten(input, columns, arity)?;
-            Ok((leaves, class, Vec::new(), columns, widths))
-        }
+        RirNode::Scan { .. } | RirNode::Filter { .. } => flatten(body, None, arity),
         RirNode::MultiWayJoin { fallback, .. } => {
-            let (leaves, class, columns, widths) = flatten_fallback(fallback, arity)?;
-            Ok((leaves, class, Vec::new(), columns, widths))
+            let RirNode::Project { input, columns } = fallback.as_ref() else {
+                return Err(Refusal::Fallback(kind(fallback)));
+            };
+            flatten(input, Some(columns), arity)
         }
-        // Two scans joined on one key; a side bound to a constant has no
-        // atom form (an atom is two variables), so it does not flatten.
         RirNode::ChainJoin {
             left,
             right,
@@ -2086,103 +2331,142 @@ fn flatten_body(body: &RirNode, arity: &Arity<'_>) -> Result<Body, Refusal> {
                 right_keys: vec![*right_key],
                 join_type: JoinType::Inner,
             };
-            let (leaves, class, columns, widths) = flatten(&join, output_columns, arity)?;
-            Ok((leaves, class, Vec::new(), columns, widths))
+            flatten(&join, Some(output_columns), arity)
         }
-        RirNode::Project { input, columns } if matches!(input.as_ref(), RirNode::Join { .. }) => {
-            let (leaves, class, columns, widths) = flatten(input, columns, arity)?;
-            Ok((leaves, class, Vec::new(), columns, widths))
-        }
-        RirNode::Project { input, columns } => {
-            let RirNode::Filter { input, predicate } = input.as_ref() else {
-                return Err(Refusal::ProjectOver(kind(input)));
-            };
-            let mut distinct = Vec::new();
-            ne_cols(predicate, &mut distinct)?;
-            let (leaves, class, columns, widths) = flatten(input, columns, arity)?;
-            if distinct.iter().any(|&(a, b)| a.max(b) >= class.len()) {
-                return Err(Refusal::JoinFilter);
+        RirNode::Project { input, columns } => match input.as_ref() {
+            RirNode::Scan { .. } | RirNode::Join { .. } | RirNode::Filter { .. } => {
+                flatten(input, Some(columns), arity)
             }
-            Ok((leaves, class, distinct, columns, widths))
-        }
-        other => Err(Refusal::Body(kind(other))),
-    }
-}
-
-/// `col != col`, or a conjunction of them.
-fn ne_cols(predicate: &Expr, out: &mut Vec<(usize, usize)>) -> Result<(), Refusal> {
-    match predicate {
-        Expr::Compare {
-            left,
-            op: CompareOp::Ne,
-            right,
-        } => match (left.as_ref(), right.as_ref()) {
-            (Expr::Column(a), Expr::Column(b)) => {
-                out.push((*a, *b));
-                Ok(())
-            }
-            _ => Err(Refusal::JoinFilter),
-        },
-        Expr::And(items) => items.iter().try_for_each(|e| ne_cols(e, out)),
-        _ => Err(Refusal::JoinFilter),
-    }
-}
-
-/// The relations a body reads, by atom position.
-fn atoms(body: &RirNode) -> Result<Vec<RelId>, Refusal> {
-    fn atom(n: &RirNode) -> Result<RelId, Refusal> {
-        match n {
-            RirNode::Scan { rel } => Ok(*rel),
-            RirNode::Filter { input, .. } => atom(input),
-            other => Err(Refusal::JoinSide(kind(other))),
-        }
-    }
-    match body {
-        RirNode::Scan { .. } | RirNode::Filter { .. } => Ok(vec![atom(body)?]),
-        RirNode::ChainJoin { left, right, .. } => Ok(vec![atom(left)?, atom(right)?]),
-        RirNode::MultiWayJoin { fallback, .. } => Ok(flatten_fallback(fallback, &|_| 2)?.0),
-        RirNode::Project { input, .. } => match input.as_ref() {
-            RirNode::Join { left, right, .. } => Ok(vec![atom(left)?, atom(right)?]),
-            RirNode::Filter { input: j, .. } if matches!(j.as_ref(), RirNode::Join { .. }) => {
-                Ok(flatten_body(body, &|_| 2)?.0)
-            }
-            RirNode::Scan { .. } | RirNode::Filter { .. } => Ok(vec![atom(input)?]),
             other => Err(Refusal::ProjectOver(kind(other))),
         },
         other => Err(Refusal::Body(kind(other))),
     }
 }
 
-/// The scan leaves of a `MultiWayJoin` fallback (`Project` over a tree of
-/// inner `Join`s), the variable class of every leaf column (join keys
-/// unified, classes renumbered by first appearance), and the projected
-/// leaf columns. Leaves are binary: two columns each.
-fn flatten_fallback(fallback: &RirNode, arity: &Arity<'_>) -> Result<Flat, Refusal> {
-    let RirNode::Project { input, columns } = fallback else {
-        return Err(Refusal::Fallback(kind(fallback)));
-    };
-    flatten(input, columns, arity)
+/// The conjuncts of a filter a conjunctive body can hold, by kind.
+#[derive(Default)]
+struct Conjuncts {
+    equal: Vec<(usize, usize)>,
+    distinct: Vec<(usize, usize)>,
+    constants: Vec<(usize, u32)>,
 }
 
-/// A tree of inner joins over scans, and a projection of its columns.
-fn flatten(input: &RirNode, columns: &[ProjectExpr], arity: &Arity<'_>) -> Result<Flat, Refusal> {
+impl Conjuncts {
+    fn of(predicate: &Expr) -> Result<Self, Refusal> {
+        let mut out = Self::default();
+        out.read(predicate)?;
+        Ok(out)
+    }
+
+    fn read(&mut self, predicate: &Expr) -> Result<(), Refusal> {
+        if let Expr::And(items) = predicate {
+            return items.iter().try_for_each(|e| self.read(e));
+        }
+        if let Some(pair) = eq_cols(predicate) {
+            self.equal.push(pair);
+            return Ok(());
+        }
+        if let Expr::Compare {
+            left,
+            op: CompareOp::Ne,
+            right,
+        } = predicate
+        {
+            if let (Expr::Column(a), Expr::Column(b)) = (left.as_ref(), right.as_ref()) {
+                self.distinct.push((*a, *b));
+                return Ok(());
+            }
+        }
+        match eq_const(predicate) {
+            Ok(c) => self.constants.push(c),
+            Err(Refusal::Constant) => return Err(Refusal::Constant),
+            Err(_) => return Err(Refusal::JoinFilter),
+        }
+        Ok(())
+    }
+
+    /// The largest column named.
+    fn last(&self) -> Option<usize> {
+        let pairs = self.equal.iter().chain(&self.distinct);
+        pairs
+            .map(|&(a, b)| a.max(b))
+            .chain(self.constants.iter().map(|&(c, _)| c))
+            .max()
+    }
+}
+
+/// The relations a body reads, by atom position: the scans of its join tree,
+/// left to right, as [`flatten`] numbers them.
+fn atoms(body: &RirNode) -> Result<Vec<RelId>, Refusal> {
+    fn walk(n: &RirNode, out: &mut Vec<RelId>) -> Result<(), Refusal> {
+        match n {
+            RirNode::Scan { rel } => {
+                out.push(*rel);
+                Ok(())
+            }
+            RirNode::Filter { input, .. } => walk(input, out),
+            RirNode::Join {
+                left,
+                right,
+                join_type: JoinType::Inner,
+                ..
+            }
+            | RirNode::ChainJoin { left, right, .. } => {
+                walk(left, out)?;
+                walk(right, out)
+            }
+            other => Err(Refusal::JoinSide(kind(other))),
+        }
+    }
+    let tree = match body {
+        RirNode::MultiWayJoin { fallback, .. } => fallback.as_ref(),
+        other => other,
+    };
+    let tree = match tree {
+        RirNode::Project { input, .. } => match input.as_ref() {
+            RirNode::Scan { .. } | RirNode::Filter { .. } | RirNode::Join { .. } => input,
+            other => return Err(Refusal::ProjectOver(kind(other))),
+        },
+        RirNode::Scan { .. } | RirNode::Filter { .. } | RirNode::ChainJoin { .. } => tree,
+        other => return Err(Refusal::Body(kind(other))),
+    };
+    let mut out = Vec::new();
+    walk(tree, &mut out)?;
+    Ok(out)
+}
+
+/// A tree of inner joins over scans, filters anywhere in it, and a
+/// projection of its columns (`None` keeps them all).
+fn flatten(
+    input: &RirNode,
+    columns: Option<&[ProjectExpr]>,
+    arity: &Arity<'_>,
+) -> Result<Flat, Refusal> {
     fn walk(
         n: &RirNode,
         arity: &Arity<'_>,
-        leaves: &mut Vec<RelId>,
-        widths: &mut Vec<usize>,
+        flat: &mut Flat,
         eqs: &mut Vec<(usize, usize)>,
     ) -> Result<usize, Refusal> {
+        let off: usize = flat.widths.iter().sum();
         match n {
             RirNode::Scan { rel } => {
-                // Only a one-column leaf is narrower; every other leaf keeps
-                // the two columns it was always flattened with.
-                if arity(*rel) > 2 {
-                    return Err(Refusal::WideAtom);
+                let w = arity(*rel);
+                flat.leaves.push(*rel);
+                flat.widths.push(w);
+                Ok(w)
+            }
+            RirNode::Filter { input, predicate } => {
+                let w = walk(input, arity, flat, eqs)?;
+                let c = Conjuncts::of(predicate)?;
+                if c.last().is_some_and(|m| m >= w) {
+                    return Err(Refusal::FilterColumn);
                 }
-                let w = if arity(*rel) == 1 { 1 } else { 2 };
-                leaves.push(*rel);
-                widths.push(w);
+                eqs.extend(c.equal.iter().map(|&(a, b)| (off + a, off + b)));
+                flat.distinct
+                    .extend(c.distinct.iter().map(|&(a, b)| (off + a, off + b)));
+                flat.constants
+                    .extend(c.constants.iter().map(|&(c, v)| (off + c, v)));
                 Ok(w)
             }
             RirNode::Join {
@@ -2192,9 +2476,8 @@ fn flatten(input: &RirNode, columns: &[ProjectExpr], arity: &Arity<'_>) -> Resul
                 right_keys,
                 join_type: JoinType::Inner,
             } => {
-                let off: usize = widths.iter().sum();
-                let wl = walk(left, arity, leaves, widths, eqs)?;
-                let wr = walk(right, arity, leaves, widths, eqs)?;
+                let wl = walk(left, arity, flat, eqs)?;
+                let wr = walk(right, arity, flat, eqs)?;
                 for (&l, &r) in left_keys.iter().zip(right_keys) {
                     if l >= wl || r >= wr {
                         return Err(Refusal::JoinKey);
@@ -2206,10 +2489,9 @@ fn flatten(input: &RirNode, columns: &[ProjectExpr], arity: &Arity<'_>) -> Resul
             other => Err(Refusal::Fallback(kind(other))),
         }
     }
-    let mut leaves = Vec::new();
-    let mut widths = Vec::new();
+    let mut flat = Flat::default();
     let mut eqs = Vec::new();
-    let width = walk(input, arity, &mut leaves, &mut widths, &mut eqs)?;
+    let width = walk(input, arity, &mut flat, &mut eqs)?;
     let mut parent: Vec<usize> = (0..width).collect();
     fn root(p: &mut [usize], mut x: usize) -> usize {
         while p[x] != x {
@@ -2223,21 +2505,24 @@ fn flatten(input: &RirNode, columns: &[ProjectExpr], arity: &Arity<'_>) -> Resul
         parent[ra] = rb;
     }
     let mut ids: HashMap<usize, usize> = HashMap::new();
-    let class: Vec<usize> = (0..width)
+    flat.class = (0..width)
         .map(|c| {
             let r = root(&mut parent, c);
             let next = ids.len();
             *ids.entry(r).or_insert(next)
         })
         .collect();
-    let columns = columns
-        .iter()
-        .map(|c| match c {
-            ProjectExpr::Column(i) if *i < width => Ok(*i),
-            _ => Err(Refusal::OutputColumn),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((leaves, class, columns, widths))
+    flat.columns = match columns {
+        None => (0..width).collect(),
+        Some(columns) => columns
+            .iter()
+            .map(|c| match c {
+                ProjectExpr::Column(i) if *i < width => Ok(*i),
+                _ => Err(Refusal::OutputColumn),
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(flat)
 }
 
 /// `col == const`, the only filter admitted.
@@ -2316,6 +2601,27 @@ fn mask_rows(store: &Store, mask: &[u64]) -> Rows {
         .filter(|(p, _)| mask.get(p / 64).is_some_and(|w| w >> (p % 64) & 1 == 1))
         .map(|(_, &g)| vec![g as u32])
         .collect()
+}
+
+/// Every constant an equality filter in `n` compares with.
+fn filter_constants(n: &RirNode, out: &mut BTreeSet<u32>) {
+    match n {
+        RirNode::Filter { input, predicate } => {
+            if let Ok(c) = Conjuncts::of(predicate) {
+                out.extend(c.constants.iter().map(|&(_, v)| v));
+            }
+            filter_constants(input, out);
+        }
+        RirNode::Project { input, .. } => filter_constants(input, out),
+        RirNode::Join { left, right, .. } | RirNode::Diff { left, right } => {
+            filter_constants(left, out);
+            filter_constants(right, out);
+        }
+        RirNode::ChainJoin { fallback, .. } | RirNode::MultiWayJoin { fallback, .. } => {
+            filter_constants(fallback, out);
+        }
+        _ => {}
+    }
 }
 
 /// A zero-column relation's rows: the empty row, or none.

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use xlog_cube::CubeExecutor;
+use xlog_cube::{CubeExecutor, PlanRefusal};
 use xlog_logic::Compiler;
 
 type Rel = Vec<(u32, u32)>;
@@ -479,10 +479,10 @@ fn a_diagonal_join_side_is_refused() {
     assert_eq!(report.refused.len(), 1, "{report:?}");
 }
 
-/// A repeated variable in a non-binary atom (`t(X,Y,X)`, `col0 == col2`)
-/// names a column a binary relation does not have: refused, never read.
+/// Pairs given for a three-column relation are refused by name. Read as "no
+/// rows were given", they would make the relation silently empty.
 #[test]
-fn a_diagonal_outside_two_columns_is_refused() {
+fn rows_of_the_wrong_width_are_refused() {
     let mut c = Compiler::new();
     let plan = c.compile("d(X) :- t(X,Y,X).").expect("compile");
     let mut ex = CubeExecutor::new();
@@ -490,6 +490,8 @@ fn a_diagonal_outside_two_columns_is_refused() {
         ex.register_relation(*id, name);
     }
     ex.put_relation("t", &[(1, 1)]);
-    let report = ex.execute_plan(&plan).expect("plan");
-    assert_eq!(report.refused.len(), 1, "{report:?}");
+    assert_eq!(
+        ex.execute_plan(&plan).unwrap_err(),
+        PlanRefusal::RowWidth("t".to_string())
+    );
 }
