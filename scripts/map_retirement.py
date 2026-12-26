@@ -29,8 +29,8 @@ it is exported.
 
 The comparison works on statements, over the whole repository and not per file,
 so code may move. A statement with a use passes when the base has it, or when it
-is an edit of one that disappeared: the same types in the same order, and mostly
-the same text. Each old statement pays for one new one, so the number of uses
+is an edit of one that disappeared: no type the old one did not have, in the same
+order, and mostly the same text, in the statement or right around each use. Each old statement pays for one new one, so the number of uses
 cannot rise. A new use that closely resembles one removed in the same change
 passes as an edit; the number still does not rise.
 
@@ -164,6 +164,32 @@ def uses(files):
     return out
 
 
+def around(s, hit):
+    """The few tokens on each side of every use in the statement."""
+    names = set(hit)
+    return [s[max(0, i - 4) : i + 5] for i, t in enumerate(s) if t in names]
+
+
+def alike(old, old_hit, s, hit):
+    """How much `s` is an edit of `old`, 0 to 1: 0 when it has a type `old` has
+    not, else the match of the statements, or of the places if that is better."""
+    # best[n]: the worst place, for the best way to match the uses so far, in
+    # order, to some of the first `n` old ones. -1 when there is no way.
+    there = list(zip(old_hit, around(old, old_hit)))
+    best = [1.0] * (len(there) + 1)
+    for t, here in zip(hit, around(s, hit)):
+        row = [-1.0]
+        for n, (u, w) in enumerate(there):
+            fits = min(best[n], ratio(w, here)) if u == t and best[n] >= 0 else -1.0
+            row.append(max(row[-1], fits))
+        best = row
+    return max(ratio(old, s), best[-1]) if best[-1] >= 0 else 0.0
+
+
+def ratio(a, b):
+    return SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
 def new_uses(base, head):
     """Uses in `head` that `base` does not have and that edit no removed one."""
     have = Counter((s, hit) for _, s, hit in uses(base))
@@ -178,10 +204,9 @@ def new_uses(base, head):
     for path, s, hit in added:
         best, at = 0.0, None
         for i, (old, old_hit) in enumerate(gone):
-            if old_hit == hit:
-                r = SequenceMatcher(None, old, s, autojunk=False).ratio()
-                if r > best:
-                    best, at = r, i
+            r = alike(old, old_hit, s, hit)
+            if r > best:
+                best, at = r, i
         if at is not None and best >= SAME_STATEMENT:
             gone.pop(at)
         else:
@@ -267,9 +292,11 @@ def self_test():
     base = {
         a: "use std::collections::{BTreeMap, HashSet};\n"
         "type Tally = BTreeMap<u32, u64>;\n"
-        "fn f(m: &BTreeMap<u32, u8>) -> usize { m.len() }\n"
+        "fn f(m: &BTreeMap<u32, u8>, n: &HashSet<u8>) -> usize { m.len() }\n"
         "fn g() { let mut seen: HashSet<String> = HashSet::new(); seen.clear(); }\n",
         b: "fn h() {}\n",
+        "crates/a/src/s.rs": "fn s() { S { a: HashMap::new(), b: HashMap::new(), "
+        "c: HashMap::new(), d: go(9)?.into_iter().collect::<HashSet<Vec<u8>>>(), kept: HashSet::new(), e: HashMap::new() } }",
         "crates/pub/src/lib.rs": "pub type Event = std::collections::BTreeMap<String, i64>;",
         "crates/c/src/lib.rs": "struct Event; fn e(x: Event) {}",
     }
@@ -295,6 +322,9 @@ def self_test():
         ),
         "a removed set does not pay for a map": with_(
             a, "HashSet<String> = HashSet::new()", "HashMap<String> = HashMap::new()"
+        ),
+        "one swapped for another beside one kept": with_(
+            a, "m: &BTreeMap<u32, u8>, n: &HashSet<u8>", "m: &BTreeMap<u32, u8>, n: &HashMap<u8, u8>"
         ),
         "through `type X = ..`": with_(b, "fn h() {}", "fn h() { let t = Tally::new(); }"),
         "through `use .. as X`": with_(
@@ -324,20 +354,29 @@ def self_test():
         "moved to another file": {
             **base,
             a: base[a].splitlines()[1] + base[a].splitlines()[3],
-            b: "fn f(m: &BTreeMap<u32, u8>) -> usize { m.len() }",
+            b: "fn f(m: &BTreeMap<u32, u8>, n: &HashSet<u8>) -> usize { m.len() }",
         },
         "reformatted": with_(
             a, "let mut seen: HashSet<String> = HashSet::new();",
             "let mut seen: HashSet<String> =\n        HashSet::new();",
         ),
         "removed": with_(a, "let mut seen: HashSet<String> = HashSet::new();", ""),
+        "one field kept in a literal that changed": {
+            **base,
+            "crates/a/src/s.rs": "fn s() { S { a: Lane::default(), "
+            "b: rows.iter().map(|(&r, &k)| (r, k)).collect(), c: wide(3).collect(), d: None, "
+            "kept: HashSet::new(), e: rest.iter().map(|(&r, &k)| (r, k)).collect() } }",
+        },
+        "one of two removed from a statement": with_(
+            a, "fn f(m: &BTreeMap<u32, u8>, n: &HashSet<u8>)", "fn f(m: &Lane<u8>, n: &HashSet<u8>)"
+        ),
         "a parameter added beside one": with_(
-            a, "fn f(m: &BTreeMap<u32, u8>)", "fn f(m: &BTreeMap<u32, u8>, n: usize)"
+            a, "n: &HashSet<u8>)", "n: &HashSet<u8>, k: usize)"
         ),
         "renamed": with_(a, "let mut seen:", "let mut visited:"),
         "only an import": with_(b, "fn h() {}", "use std::collections::{HashMap, VecDeque};"),
         "an array type edited beside one": with_(
-            a, "fn f(m: &BTreeMap<u32, u8>)", "fn f(m: &BTreeMap<u32, u8>, n: [u8; 4])"
+            a, "n: &HashSet<u8>)", "n: &HashSet<u8>, k: [u8; 4])"
         ),
         "the same name for something else": with_(
             "crates/c/src/lib.rs", "fn e(x: Event) {}", "fn e(x: Event, y: Event) {}"
