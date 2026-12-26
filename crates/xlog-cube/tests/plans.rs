@@ -504,3 +504,17 @@ fn rows_of_the_wrong_width_are_refused() {
         );
     }
 }
+
+/// FAILS IF: rows a host puts come back in another order than sorted, or a
+/// repeated row comes back twice.
+#[test]
+fn put_rows_come_back_in_order_and_once() {
+    let mut ex = CubeExecutor::new();
+    ex.put_relation("e", &[(2, 1), (1, 2), (2, 1)]);
+    ex.put_set("s", &[7, 3, 7]);
+    ex.put_rows("t", 3, &[&[2, 0, 0], &[1, 9, 9], &[2, 0, 0]]);
+    let rows = |name| ex.relation(name).expect("put");
+    assert_eq!(rows("e"), [[1, 2], [2, 1]]);
+    assert_eq!(rows("s"), [[3], [7]]);
+    assert_eq!(rows("t"), [[1, 9, 9], [2, 0, 0]]);
+}
