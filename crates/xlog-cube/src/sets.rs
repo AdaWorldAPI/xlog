@@ -26,21 +26,23 @@
 //! lowering of `not`), or a semi-join of two terms on column 0. So
 //! `no_in(X) :- node(X), not has_in(X).` is `node ∧ ¬col(edge, 1)` in one
 //! terminal. Binary differences (`keep(X, Y) :- pair(X, Y), not
-//! blocked(X, Y).`) and nullary heads are not one-column terms and keep the
-//! existing paths.
+//! blocked(X, Y).`) are not one-column terms and keep the existing paths. A
+//! head with one rule outside these shapes takes them too; each of its rules
+//! that is a set term is still read as one, and the finished head is stored
+//! as a cube set for later rules.
 //!
 //! A head read later is composed from its expression, so `rollback(X) :-
 //! replay(X), blocked(X).` evaluates `Reach(..) ∧ blocked` inside one
 //! terminal. The rows a head reports are downloaded from
 //! `Cube::set_mask`, which is an answer, never an input.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use lance_graph_xlog::cube::{ReachDir, SetExpr};
 use xlog_core::RelId;
 use xlog_ir::{JoinType, ProjectExpr, RirNode};
 
-use super::{CubeExecutor, Label, Scc};
+use super::{CubeExecutor, Label, Scc, Store};
 
 /// Which routed path an SCC took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,6 +233,37 @@ impl CubeExecutor {
         and_all(parts)
     }
 
+    /// The set expression of one non-recursive body: the Set shape or a
+    /// one-column set term.
+    fn body_set(
+        &self,
+        body: &RirNode,
+        exprs: &HashMap<Label, SetExpr>,
+        current: &HashMap<Label, u32>,
+        members: &[Label],
+        arity: &dyn Fn(RelId) -> Option<usize>,
+    ) -> Option<SetExpr> {
+        conj(body, arity)
+            .and_then(|c| self.set_body(&c, exprs, members, arity))
+            .or_else(|| set_term(body, &self.labels, exprs, current, members, arity))
+    }
+
+    /// [`Self::body_set`] for a body met outside the routed shapes: one rule
+    /// of a head whose other rules are no set terms, or a body asked only
+    /// for existence.
+    pub(crate) fn rule_set(
+        &self,
+        store: &Store,
+        current: &HashMap<Label, u32>,
+        members: &BTreeSet<Label>,
+        body: &RirNode,
+    ) -> Option<SetExpr> {
+        let members: Vec<Label> = members.iter().copied().collect();
+        let arity = |rel: RelId| store.arity.get(&rel).copied();
+        let live = store.live(current);
+        self.body_set(body, &store.exprs, &live, &members, &arity)
+    }
+
     /// The route and the head expressions for `scc`, or `None` when the SCC
     /// is not one of the two shapes and takes the existing paths.
     pub(crate) fn route(
@@ -246,9 +279,7 @@ impl CubeExecutor {
         if !scc.recursive {
             let mut per_head: BTreeMap<Label, Vec<SetExpr>> = BTreeMap::new();
             for (head, body) in &scc.rules {
-                let e = conj(body, arity)
-                    .and_then(|c| self.set_body(&c, exprs, &members, arity))
-                    .or_else(|| set_term(body, &self.labels, exprs, current, &members, arity))?;
+                let e = self.body_set(body, exprs, current, &members, arity)?;
                 per_head.entry(*head).or_default().push(e);
             }
             let out = per_head

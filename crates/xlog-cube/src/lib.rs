@@ -91,10 +91,21 @@
 //! non-recursive SCC of one-column set bodies, and a recursive SCC with one
 //! one-column member whose single step is `h(Y) :- h(X), e(X, Y), f(Y)`.
 //!
+//! A one-column head no expression covers (`h(X) :- r(X, Y), s(Y).`) is the
+//! nonempty rows of a demanded projection. Its rows are stored as a cube set,
+//! so later rules read it like any one-column relation.
+//!
+//! A zero-column relation is one truth bit, given with
+//! [`CubeExecutor::put_truth`] or derived. An atom with no free variable
+//! (`rain()`, `not rain()`, `not e(1, 2)`) is evaluated before the rule
+//! reading it runs (the `ground` module), so it never becomes a relation with
+//! a made-up column. A recursive SCC with a zero-column member is refused.
+//!
 //! Every other body is refused and recorded in [`Report::refused`] with its
 //! reason. A refused rule refuses its whole SCC: a head is never handed back
 //! with only some of its rules applied.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
@@ -112,7 +123,10 @@ use xlog_ir::{
 };
 use xlog_logic::{MagicSetReport, MagicSetRewrite, MagicSetStatus};
 
+use ground::Grounded;
+
 mod continuation;
+mod ground;
 mod sets;
 
 /// The most recipes one substitution may expand a body into.
@@ -191,6 +205,10 @@ pub enum Refusal {
     NotASet(Label),
     /// A relation id with no name: never registered, and not a head.
     Unregistered(RelId),
+    /// A zero-column relation is a member of a recursive SCC.
+    RecursiveTruth(Label),
+    /// A zero-column relation whose truth is not known.
+    NoTruth(Label),
     /// The relation is an XLOG behaviour word (`0xFFFF :: 0xF100`), not
     /// data; no word executes on the cube yet.
     Behaviour(AlgebraRef),
@@ -235,6 +253,10 @@ impl fmt::Display for Refusal {
                 write!(f, "a body atom wider than two columns is not a recipe leaf")
             }
             Refusal::NotASet(l) => write!(f, "label {l} is a one-column atom with no cube set"),
+            Refusal::RecursiveTruth(l) => {
+                write!(f, "label {l} is a zero-column member of a recursive SCC")
+            }
+            Refusal::NoTruth(l) => write!(f, "label {l} is a zero-column atom with no truth"),
             Refusal::Unregistered(r) => write!(f, "unregistered {r:?}"),
             Refusal::Behaviour(w) => write!(f, "XLOG word {:#010x}/{}", w.lens, w.word),
             Refusal::Cube(e) => write!(f, "cube: {e:?}"),
@@ -282,6 +304,8 @@ pub struct CubeExecutor {
     base: BTreeMap<String, Vec<(u32, u32)>>,
     /// One-column relations given ids ([`Self::put_set`]).
     sets: BTreeMap<String, Vec<u32>>,
+    /// Zero-column relations a host stated ([`Self::put_truth`]).
+    truths: BTreeMap<String, bool>,
     /// Registered one-column relations nobody supplied: empty, at intake.
     empty_sets: BTreeSet<String>,
     /// The program's data relations, interned at intake.
@@ -361,6 +385,11 @@ struct Store {
     exprs: HashMap<Label, SetExpr>,
     /// Every relation's arity, as the plan's lowering assigned it.
     arity: HashMap<RelId, usize>,
+    /// Every zero-column relation whose truth is known: stated, unsupplied
+    /// (false), or derived by a component that ran.
+    truths: HashMap<Label, bool>,
+    /// Every relation's arity, by label.
+    columns: HashMap<Label, usize>,
     /// The arity of every head wider than two, by label: such a head is held
     /// as a cube n-ary relation (`Store::add_head`).
     wide: HashMap<Label, usize>,
@@ -422,6 +451,21 @@ impl Store {
         }
     }
 
+    /// The arity the plan gives a relation.
+    fn width_of(&self, l: Label) -> Option<usize> {
+        self.columns.get(&l).copied()
+    }
+
+    /// The relations of `current` that hold their rows. A recipe head's id
+    /// is still the empty stand-in from intake, so nothing may read it.
+    fn live(&self, current: &HashMap<Label, u32>) -> HashMap<Label, u32> {
+        current
+            .iter()
+            .filter(|(l, _)| !self.deferred.contains_key(l))
+            .map(|(l, id)| (*l, *id))
+            .collect()
+    }
+
     /// The width of the relation an id names.
     fn width(&self, id: u32) -> Result<usize, CubeRefusal> {
         if id & WIDE == 0 {
@@ -460,6 +504,12 @@ impl CubeExecutor {
     /// when their shape allows (see the `sets` module).
     pub fn put_set(&mut self, name: &str, ids: &[u32]) {
         self.sets.insert(name.to_string(), ids.to_vec());
+    }
+
+    /// A zero-column relation: whether it holds. One nobody states and no
+    /// rule derives does not hold, as any relation with no rows is empty.
+    pub fn put_truth(&mut self, name: &str, holds: bool) {
+        self.truths.insert(name.to_string(), holds);
     }
 
     /// The codebook label of a data relation, after [`Self::execute_plan`]
@@ -690,6 +740,9 @@ impl CubeExecutor {
             let rows: BTreeSet<Vec<u32>> = ids.iter().map(|&i| vec![i]).collect();
             return Some(rows.into_iter().collect());
         }
+        if let Some(&holds) = self.truths.get(name) {
+            return Some(truth_rows(holds).into_iter().collect());
+        }
         self.base
             .get(name)
             .map(|r| pairs_to_rows(r).into_iter().collect())
@@ -744,6 +797,12 @@ impl CubeExecutor {
             deferred: HashMap::new(),
             exprs: HashMap::new(),
             arity: plan.rel_arities.clone(),
+            truths: HashMap::new(),
+            columns: plan
+                .rel_arities
+                .iter()
+                .filter_map(|(rel, &k)| self.labels.get(rel).map(|l| (*l, k)))
+                .collect(),
             wide: plan
                 .rel_arities
                 .iter()
@@ -767,6 +826,29 @@ impl CubeExecutor {
                     .map_err(PlanRefusal::Cube)?;
                 store.exprs.insert(l, SetExpr::Set(id));
             }
+        }
+        // The plan records no arity for a head nobody declares or reads; its
+        // rules' bodies have it.
+        for rule in plan.rules_by_scc.iter().flatten() {
+            let Some(l) = self.vocab.index_of(&rule.head) else {
+                continue;
+            };
+            if let Entry::Vacant(unknown) = store.columns.entry(l) {
+                let known = |rel: RelId| plan.rel_arities.get(&rel).copied();
+                if let Some(k) = ground::width(&rule.body, &known) {
+                    unknown.insert(k);
+                }
+            }
+        }
+        // Zero-column relations: stated, or false when no rule derives them.
+        // A derived one gets its truth when its component ran.
+        for (l, _) in store.columns.iter().filter(|(_, &k)| k == 0) {
+            let name = self.vocab.label(*l).unwrap_or_default();
+            match self.truths.get(name) {
+                Some(&holds) => store.truths.insert(*l, holds),
+                None if !derived.contains(name) => store.truths.insert(*l, false),
+                None => None,
+            };
         }
         let arity = |rel: RelId| plan.rel_arities.get(&rel).copied();
         let mut routed: Vec<(Label, sets::Route)> = Vec::new();
@@ -823,26 +905,49 @@ impl CubeExecutor {
                 .members
                 .iter()
                 .filter_map(|m| {
-                    let rows = self.base.get(self.vocab.label(*m)?)?;
-                    Some((*m, pairs_to_rows(rows)))
+                    let name = self.vocab.label(*m)?;
+                    let rows = match self.sets.get(name) {
+                        Some(ids) => ids.iter().map(|&i| vec![i]).collect(),
+                        None => pairs_to_rows(self.base.get(name)?),
+                    };
+                    Some((*m, rows))
                 })
                 .collect();
             let outcome = loop {
-                let outcome = if let Some(l) = self.reads_any(scc, &refused_heads) {
-                    Err(Refusal::ReadsRefused(l))
-                } else if let Some((route, heads)) = {
-                    // A recipe head is not in the cube as rows: its id in
-                    // `current` is still the empty stand-in from intake. The
-                    // set route reads relations by id, so it must not see a
-                    // recipe head; a rule reading one takes the paths below,
-                    // which substitute the recipes or add the head.
-                    let live: HashMap<Label, u32> = current
+                // The atoms with no free variable go first: what is left is
+                // an ordinary SCC, or the truth of a zero-column head.
+                let grounded = match self.reads_any(scc, &refused_heads) {
+                    Some(l) => Err(Refusal::ReadsRefused(l)),
+                    None => self.ground_scc(&mut store, &current, scc),
+                };
+                let rules: Vec<(Label, &RirNode)> = match &grounded {
+                    Ok(Grounded::Rules(rules)) => {
+                        rules.iter().map(|(h, b)| (*h, b.as_ref())).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let scc = &Scc {
+                    members: scc.members.clone(),
+                    rules,
+                    recursive: scc.recursive,
+                };
+                let outcome = if let Err(e) = grounded {
+                    Err(e)
+                } else if let Ok(Grounded::Truth(h, holds)) = grounded {
+                    Ok(BTreeMap::from([(h, truth_rows(holds))]))
+                } else if scc.rules.is_empty() {
+                    // A false atom in every rule: only stored facts are left.
+                    Ok(scc
+                        .members
                         .iter()
-                        .filter(|(l, _)| !store.deferred.contains_key(l))
-                        .map(|(l, id)| (*l, *id))
-                        .collect();
-                    self.route(scc, &store.exprs, &live, &arity)
-                } {
+                        .map(|m| (*m, put.get(m).cloned().unwrap_or_default()))
+                        .collect())
+                } else if let Some((route, heads)) =
+                    // The set route reads relations by id, so it must not see
+                    // a recipe head; a rule reading one takes the paths
+                    // below, which substitute the recipes or add the head.
+                    self.route(scc, &store.exprs, &store.live(&current), &arity)
+                {
                     // Download each head's answer; keep its expression, not the
                     // mask, for later readers.
                     let mut out = BTreeMap::new();
@@ -875,9 +980,6 @@ impl CubeExecutor {
                         None => self.recursive_scc(&mut store, &current, scc, &put, &mut rounds),
                     }
                 } else {
-                    for m in &scc.members {
-                        store.exprs.remove(m);
-                    }
                     self.plain_scc(&mut store, &current, scc, &undemanded, &mut undecoded)
                         .map(|mut heads| {
                             for (m, rows) in &put {
@@ -904,6 +1006,26 @@ impl CubeExecutor {
                 Ok(heads) => {
                     ran.extend(scc.rules.iter().map(|(h, _)| *h));
                     for (head, rows) in heads {
+                        match store.width_of(head) {
+                            Some(0) => {
+                                store.truths.insert(head, !rows.is_empty());
+                                produced.insert(head, rows);
+                                continue;
+                            }
+                            // A one-column head that no expression names is
+                            // stored, facts included, for later rules.
+                            Some(1) if !routed.iter().any(|(h, _)| *h == head) => {
+                                let ids: Vec<u32> = rows.iter().map(|r| r[0]).collect();
+                                let id = store
+                                    .cube
+                                    .add_set(&store.table, &ids)
+                                    .map_err(PlanRefusal::Cube)?;
+                                store.exprs.insert(head, SetExpr::Set(id));
+                                produced.insert(head, rows);
+                                continue;
+                            }
+                            _ => {}
+                        }
                         // A non-recursive derived binary head whose every rule
                         // is a recipe, with no facts put for it, stays a recipe.
                         let recipes = if scc.recursive || put.contains_key(&head) {
@@ -974,6 +1096,14 @@ impl CubeExecutor {
                 Some(n) => format!("`{n}` is a one-column atom with no cube set"),
                 None => r.to_string(),
             },
+            Refusal::RecursiveTruth(l) => match self.vocab.label(*l) {
+                Some(n) => format!("`{n}` is a zero-column member of a recursive SCC"),
+                None => r.to_string(),
+            },
+            Refusal::NoTruth(l) => match self.vocab.label(*l) {
+                Some(n) => format!("`{n}` is a zero-column atom with no truth"),
+                None => r.to_string(),
+            },
             Refusal::ReadsRefused(l) => match self.vocab.label(*l) {
                 Some(n) => format!("reads refused relation `{n}`"),
                 None => r.to_string(),
@@ -1009,6 +1139,7 @@ impl CubeExecutor {
             .base
             .keys()
             .chain(self.sets.keys())
+            .chain(self.truths.keys())
             .chain(registered.iter().map(|(_, n)| *n))
             .chain(heads);
         for name in names {
@@ -1149,6 +1280,17 @@ impl CubeExecutor {
         }
         for (head, body) in &scc.rules {
             if undecoded.contains(head) {
+                continue;
+            }
+            if let Some(e) = self.rule_set(store, current, &scc.members, body) {
+                let mask = store
+                    .cube
+                    .set_mask(&store.table, &e)
+                    .map_err(Refusal::Cube)?;
+                heads
+                    .entry(*head)
+                    .or_default()
+                    .extend(mask_rows(store, &mask));
                 continue;
             }
             let rows = self.rule(store, &resolve, body)?;
@@ -1432,6 +1574,22 @@ impl CubeExecutor {
             },
             other => return Err(Refusal::Body(kind(other))),
         };
+        if store.arity.get(&rel) == Some(&1) {
+            // A one-column relation: its set.
+            let l = self.label(rel)?;
+            if !keep.in_width(1) {
+                return Err(Refusal::FilterColumn);
+            }
+            let set = store.exprs.get(&l).ok_or(Refusal::NotASet(l))?;
+            let mask = store
+                .cube
+                .set_mask(&store.table, set)
+                .map_err(Refusal::Cube)?;
+            return Ok(mask_rows(store, &mask)
+                .into_iter()
+                .filter(|row| keep.holds(row))
+                .collect());
+        }
         let id = resolve(self.label(rel)?, 0)?;
         if id & WIDE != 0 {
             // An n-ary relation: its rows, filtered at the edge.
@@ -1758,6 +1916,26 @@ impl CubeExecutor {
         if let [u, v] = r.head[..] {
             return Self::decode(store, &Self::answer(store, r, [u, v])?);
         }
+        if let [u] = r.head[..] {
+            // One column: the positions of `u` with a partner in some atom.
+            let v = r
+                .atoms
+                .iter()
+                .find_map(|a| match a.vars {
+                    [x, y] if x == u => Some(y),
+                    [x, y] if y == u => Some(x),
+                    _ => None,
+                })
+                .ok_or(Refusal::CubeBody(BodyRefusal::Unused(u)))?;
+            let ans = Self::answer(store, r, [u, v])?;
+            let mut mask = vec![0u64; ans.positions().div_ceil(64)];
+            if ans.words() > 0 {
+                for (x, row) in ans.rows().chunks(ans.words()).enumerate() {
+                    mask[x / 64] |= u64::from(row.iter().any(|&w| w != 0)) << (x % 64);
+                }
+            }
+            return Ok(mask_rows(store, &mask).into_iter().collect());
+        }
         if !r.keeps_each_variable_once() {
             return Err(Refusal::Existential);
         }
@@ -1770,6 +1948,16 @@ impl CubeExecutor {
             .map(|w| r.head.iter().map(|&x| w[usize::from(x)] as u32).collect())
             .collect();
         Ok(rows.into_iter().collect())
+    }
+
+    /// Whether a recipe has a witness: whether its projection to the two
+    /// variables of one of its atoms has a pair.
+    fn has_witness(store: &Store, r: &Recipe) -> Result<bool, Refusal> {
+        let a = r
+            .atoms
+            .first()
+            .ok_or(Refusal::CubeBody(BodyRefusal::Unused(0)))?;
+        Ok(!Self::answer(store, r, a.vars)?.is_empty())
     }
 
     /// The demanded projection `(u, v)` of a recipe, as presence over the
@@ -2128,6 +2316,11 @@ fn mask_rows(store: &Store, mask: &[u64]) -> Rows {
         .filter(|(p, _)| mask.get(p / 64).is_some_and(|w| w >> (p % 64) & 1 == 1))
         .map(|(_, &g)| vec![g as u32])
         .collect()
+}
+
+/// A zero-column relation's rows: the empty row, or none.
+fn truth_rows(holds: bool) -> Rows {
+    holds.then(Vec::new).into_iter().collect()
 }
 
 fn lookup(ids: &HashMap<Label, u32>, l: Label) -> Result<u32, Refusal> {

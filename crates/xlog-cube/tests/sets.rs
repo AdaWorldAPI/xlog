@@ -196,12 +196,13 @@ fn stored_facts_join_a_routed_head() {
     assert_eq!(routed(&report), [("p", "set")]);
 }
 
-/// A one-column head the old path produces (here a projection of a binary
-/// join) is not a set, so a reader of it is not routed: it is refused, never
-/// answered from facts stored for that head alone. (`h(X) :- r(X, Y).` is a
-/// column leaf and routed; see `a_column_head_keeps_its_stored_facts`.)
+/// A one-column head no set expression covers (here a projection of a binary
+/// join) is stored as a set once it is complete, so its reader answers from
+/// the rule's rows and the stored facts, never from the facts alone: with
+/// `1 -> 2 -> 3` and the fact 9, `h = {1, 9}`. (`h(X) :- r(X, Y).` is a column
+/// leaf and routed; see `a_column_head_keeps_its_stored_facts`.)
 #[test]
-fn a_reader_of_an_unrouted_head_is_not_routed() {
+fn a_reader_of_an_unrouted_head_reads_all_of_it() {
     let src = r#"
         pred r(u32, u32). pred s(u32). pred h(u32). pred g(u32).
         h(X) :- r(X, Y), r(Y, Z).
@@ -210,21 +211,14 @@ fn a_reader_of_an_unrouted_head_is_not_routed() {
     let (ex, report) = run(
         src,
         Input {
-            sets: &[("s", &[1, 9]), ("h", &[9])],
-            pairs: &[("r", &[(1, 2)])],
+            sets: &[("s", &[1, 2, 9]), ("h", &[9])],
+            pairs: &[("r", &[(1, 2), (2, 3)])],
         },
     );
-    assert!(
-        routed(&report).iter().all(|(h, _)| *h != "g"),
-        "{:?}",
-        report.routed
-    );
-    assert!(
-        report.refused.iter().any(|(h, _)| h == "g"),
-        "g read only h's stored facts: {:?} / {:?}",
-        rows(&ex, "g"),
-        report
-    );
+    assert!(routed(&report).iter().all(|(h, _)| *h != "h"));
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(rows(&ex, "h"), ones(&[1, 9]));
+    assert_eq!(rows(&ex, "g"), ones(&[1, 9]));
 }
 
 /// A reversed edge is a backward Reach, and a step with no filter lands in
