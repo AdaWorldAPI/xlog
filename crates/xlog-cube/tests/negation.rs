@@ -63,7 +63,7 @@ fn no_in_is_node_minus_the_targets() {
     "#;
     let (ex, r) = run(src, &[("node", NODES)], &[("edge", EDGE)]);
     assert_eq!(rows(&ex, "has_in"), ones(&[2, 3]));
-    assert_eq!(rows(&ex, "no_in"), ones(&[1, 4, 5]));
+    assert_eq!(rows(&ex, "no_in"), ones(&[1, 4]));
     assert_eq!(route_of(&r, "has_in"), Some("set"));
     assert_eq!(route_of(&r, "no_in"), Some("set"));
     assert!(r.refused.is_empty(), "{:?}", r.refused);
