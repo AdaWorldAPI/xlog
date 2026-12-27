@@ -84,9 +84,9 @@
 //! at most two free variables each (the `negation` module). A negated member
 //! of the rule's own recursive SCC is refused.
 //!
-//! A head may count (`q(X, count(Y))`, the `count` module) over any of these
-//! bodies, by no key, one or two. A rule may copy or select the rows of a
-//! relation holding counts; any other rule reading it is refused.
+//! A head may aggregate (`q(X, sum(Y))`, the `count` module) over any of these
+//! bodies. Its numbers are kept at the result, and join the map when a rule
+//! reads them as more than rows.
 //!
 //! A wide head (arity > 2) is kept as recipes, one per rule, when every rule
 //! flattens to a conjunctive body over cube relations. A rule reading two
@@ -267,14 +267,14 @@ pub enum Refusal {
     NegatedMember(Label),
     /// A negated atom with more than two free variables.
     NegatedWidth(usize),
-    /// An aggregate other than `count`.
-    Aggregate(AggOp),
-    /// A count with more than two group keys.
-    GroupKeys(usize),
+    /// An aggregate XLOG does not define for values of this type.
+    Aggregate(AggOp, ScalarType),
     /// A count that does not fit the result's `u32`.
     CountRange(u64),
-    /// The rule joins or computes on a relation holding counts, which are
-    /// numbers and not ids of the cube.
+    /// A sum that does not fit the result's `u32`.
+    SumRange(u128),
+    /// The rule joins or computes on a relation whose aggregates are not in
+    /// the map yet. The run puts them there and tries again.
     ReadsValue(Label),
     /// A comparison of values of this type, while a relation that may hold
     /// some was put as plain ids.
@@ -345,11 +345,11 @@ impl fmt::Display for Refusal {
                 write!(f, "negates label {l}, a member of its own recursive SCC")
             }
             Refusal::NegatedWidth(n) => write!(f, "a negated atom with {n} free variables"),
-            Refusal::Aggregate(op) => write!(f, "aggregate {op:?}"),
-            Refusal::GroupKeys(n) => write!(f, "a count with {n} group keys"),
+            Refusal::Aggregate(op, t) => write!(f, "aggregate {op:?} of {t:?} values"),
+            Refusal::SumRange(n) => write!(f, "a sum of {n} does not fit u32"),
             Refusal::CountRange(n) => write!(f, "a count of {n} does not fit u32"),
             Refusal::ReadsValue(l) => {
-                write!(f, "label {l} holds counts, read other than as rows")
+                write!(f, "label {l} holds aggregates, read other than as rows")
             }
             Refusal::CubeBody(e) => write!(f, "cube body: {e:?}"),
         }
@@ -667,6 +667,27 @@ impl Store {
         Ok(())
     }
 
+    /// Hold the rows of a derived relation for later rules.
+    fn keep(
+        &mut self,
+        current: &mut Lane<Label, u32>,
+        head: Label,
+        rows: &[&[u32]],
+    ) -> Result<(), PlanRefusal> {
+        if self.width_of(head) == Some(1) {
+            let ids: Vec<u32> = rows.iter().map(|r| r[0]).collect();
+            let id = self.cube.add_set(&self.table, &ids);
+            let id = id.map_err(PlanRefusal::Cube)?;
+            self.exprs.put(head, SetExpr::Set(id));
+            return Ok(());
+        }
+        if let Some(id) = self.add_head(head, rows).map_err(PlanRefusal::Cube)? {
+            self.index_rows(head, id, rows).map_err(PlanRefusal::Cube)?;
+            current.put(head, id);
+        }
+        Ok(())
+    }
+
     fn globals(&self) -> Result<&[u64], CubeRefusal> {
         let map = self.table.map(&self.table.seal(), TILE);
         Ok(map.map_err(CubeRefusal::Map)?.globals())
@@ -712,6 +733,12 @@ impl Store {
             self.nothing = Some(self.cube.add_set(&self.table, &[])?);
         }
         Ok(())
+    }
+
+    /// The set holding `v`, an id of the map, alone.
+    fn only(&mut self, v: u32) -> Result<u32, CubeRefusal> {
+        self.add_constant(v)?;
+        self.constant(v).ok_or(CubeRefusal::UnknownRel(v))
     }
 
     /// The set holding `v` alone, or nothing when `v` is no id of the map.
@@ -1555,6 +1582,19 @@ impl CubeExecutor {
                         *l,
                         "read by a rule the cube's walk does not take".to_string(),
                     ),
+                    // A reader that does not copy a relation's aggregates needs
+                    // them as ids.
+                    Err(Refusal::ReadsValue(l)) if store.values.has(*l) => {
+                        let l = *l;
+                        let rows = produced.get(l).cloned().unwrap_or_default();
+                        if let Err(e) = store.hold(rows.iter().flatten().copied()) {
+                            break Err(e);
+                        }
+                        store.values.take(l);
+                        store.keep(&mut current, l, &refs(&rows))?;
+                        reingested.push((l, "its aggregates are joined".to_string()));
+                        continue;
+                    }
                     _ => break outcome,
                 };
                 let id = Self::reingest(&mut store, &mut produced, &mut undecoded, l)?;
@@ -1578,12 +1618,7 @@ impl CubeExecutor {
                             // A one-column head that no expression names is
                             // stored, facts included, for later rules.
                             Some(1) if !routed.iter().any(|(h, _)| *h == head) => {
-                                let ids: Vec<u32> = rows.iter().map(|r| r[0]).collect();
-                                let id = store
-                                    .cube
-                                    .add_set(&store.table, &ids)
-                                    .map_err(PlanRefusal::Cube)?;
-                                store.exprs.put(head, SetExpr::Set(id));
+                                store.keep(&mut current, head, &refs(&rows))?;
                                 produced.put(head, rows);
                                 continue;
                             }
@@ -1603,14 +1638,9 @@ impl CubeExecutor {
                         };
                         if let Some(list) = recipes {
                             store.deferred.put(head, list);
-                        } else if let Some(id) = store
-                            .add_head(head, &refs(&rows))
-                            .map_err(PlanRefusal::Cube)?
-                        {
-                            store
-                                .index_rows(head, id, &refs(&rows))
-                                .map_err(PlanRefusal::Cube)?;
-                            current.put(head, id);
+                        } else if store.width_of(head) != Some(1) {
+                            // A routed one-column head is its expression.
+                            store.keep(&mut current, head, &refs(&rows))?;
                         }
                         if !undecoded.has(head) {
                             produced.put(head, rows);
@@ -1672,7 +1702,7 @@ impl CubeExecutor {
                 None => r.to_string(),
             },
             Refusal::ReadsValue(l) => match self.vocab.label(*l) {
-                Some(n) => format!("`{n}` holds counts, read other than as rows"),
+                Some(n) => format!("`{n}` holds aggregates, read other than as rows"),
                 None => r.to_string(),
             },
             Refusal::NegatedMember(l) => match self.vocab.label(*l) {

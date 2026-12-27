@@ -186,31 +186,24 @@ fn a_relation_holding_counts_is_read_as_rows() {
     assert_eq!(rows(&ex, "u"), set(&u));
 }
 
-/// What is refused, by name: a third key, another aggregate, and joining,
-/// counting or negating a relation that holds counts.
+/// A third key, and rules that join, count or negate a relation holding
+/// counts.
 #[test]
-fn refusals() {
-    let why = |src: &str, head: &str| -> String {
-        let e: &[(u32, u32)] = &[(1, 2), (2, 1)];
-        let (ex, r) = try_run(src, &[], &[("e", e)], &[], &[]);
-        assert!(ex.relation(head).is_none(), "{head}");
-        let of = r.refused.iter().find(|(h, _)| h == head);
-        of.unwrap_or_else(|| panic!("{head} ran: {r:?}")).1.clone()
-    };
-    let e = "pred e(u32, u32). n(X, count(Y)) :- e(X, Y). ";
-    let keys = "q(X, Y, Z, count(W)) :- e(X, Y), e(Y, Z), e(Z, W).";
-    assert_eq!(why(&format!("{e}{keys}"), "q"), "a count with 3 group keys");
-    let sum = "q(X, sum(Y)) :- e(X, Y).";
-    assert_eq!(why(&format!("{e}{sum}"), "q"), "aggregate Sum");
-    for reader in [
-        "q(X, Y) :- n(X, N), e(X, Y).",
-        "q(N, count(X)) :- n(X, N).",
-        "q(X, Y) :- e(X, Y), not n(X, _).",
-        "q() :- n(X, N), e(X, Y).",
-    ] {
-        let want = "`n` holds counts, read other than as rows";
-        assert_eq!(why(&format!("{e}{reader}"), "q"), want, "{reader}");
-    }
+fn counts_are_read_by_other_rules() {
+    let src = "pred e(u32, u32). n(X, count(Y)) :- e(X, Y).
+        k(X, Y, Z, count(W)) :- e(X, Y), e(Y, Z), e(Z, W).
+        j(X, Y) :- n(X, N), e(X, Y).
+        c(N, count(X)) :- n(X, N).
+        w(X, Y) :- e(X, Y), not n(Y, _).
+        t() :- n(X, N), e(X, Y).";
+    let e: &[(u32, u32)] = &[(1, 2), (2, 1), (2, 3)];
+    let ex = run(src, &[], &[("e", e)], &[]);
+    let k = set(&[[1, 2, 1, 1], [2, 1, 2, 2]]);
+    assert_eq!(rows(&ex, "k"), k);
+    assert_eq!(rows(&ex, "j"), set(&[[1, 2], [2, 1], [2, 3]]));
+    assert_eq!(rows(&ex, "c"), set(&[[1, 1], [2, 1]]));
+    assert_eq!(rows(&ex, "w"), set(&[[2, 3]]));
+    assert_eq!(rows(&ex, "t").len(), 1);
 }
 
 /// XLOG's own counting example, its query included.
