@@ -551,3 +551,39 @@ fn a_wide_rule_reading_no_member_seeds_the_planes() {
     let want = [[1, 2, 3], [1, 3, 3], [1, 4, 4], [2, 3, 4], [2, 4, 4]];
     assert_eq!(rows(&ex, "w"), want.map(|r| r.to_vec()).into());
 }
+
+/// FAILS IF: a recursive rule with a negated pair, which no round runs, is
+/// continued without it.
+#[test]
+fn a_negated_pair_in_recursion_takes_the_row_loop() {
+    let step = "t(X, Z) :- t(X, Y), e(Y, Z), not f(X, Z).";
+    let wide = "pred w(u32, u32, u32). t(X, Z) :- w(X, Y, Z).
+        w(X, Y, Z) :- t(X, Y), e(Y, Z), not f(X, Z).";
+    for rules in [step, wide] {
+        let src = format!(
+            "pred e(u32, u32). pred f(u32, u32). pred t(u32, u32). t(X, Y) :- e(X, Y). {rules}"
+        );
+        let e: &[(u32, u32)] = &[(1, 2), (2, 3), (3, 4), (4, 5)];
+        let (ex, r) = run(&src, &[("e", e), ("f", &[(1, 4), (2, 5)])]);
+        assert!(r.refused.is_empty(), "{:?}", r.refused);
+        assert!(r.continued.is_empty());
+        let want = [[1, 2], [1, 3], [2, 3], [2, 4], [3, 4], [3, 5], [4, 5]];
+        assert_eq!(rows(&ex, "t"), want.map(|r| r.to_vec()).into(), "{rules}");
+    }
+}
+
+/// FAILS IF: an SCC with a one-column member, which no path runs, is answered
+/// instead of refused.
+#[test]
+fn a_one_column_member_beside_a_binary_one_is_refused() {
+    let src = r#"
+        pred e(u32, u32). pred g(u32, u32). pred s(u32). pred t(u32, u32).
+        s(X) :- g(X, Y).
+        s(Y) :- t(X, Y).
+        t(X, Y) :- e(X, Y), s(X).
+    "#;
+    let (ex, r) = run(src, &[("e", &[(1, 2), (2, 3), (4, 5)]), ("g", &[(1, 1)])]);
+    assert!(r.continued.is_empty());
+    assert_eq!(r.refused.len(), 3, "{:?}", r.refused);
+    assert!(ex.relation("t").is_none() && ex.relation("s").is_none());
+}
