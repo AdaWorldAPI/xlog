@@ -88,13 +88,7 @@ impl CubeExecutor {
         put: &Lane<Label, Rows>,
     ) -> Option<Continuation<'p>> {
         let members: Labels = scc.members.iter().filter(|&m| !store.wide.has(m)).collect();
-        if !scc.recursive
-            || members.is_empty()
-            || put.keys().any(|m| !members.has(m))
-            || members
-                .iter()
-                .any(|m| store.width_of(m).is_some_and(|w| w < 2))
-        {
+        if !scc.recursive || members.is_empty() || put.keys().any(|m| !members.has(m)) {
             return None;
         }
         // A wide member is never an atom here, and a relation of another
@@ -115,17 +109,11 @@ impl CubeExecutor {
             });
             hit
         };
+        // Some member's rule reads each wide member, or it would be in no cycle.
+        // So `Step::new` sees every recipe here and declines what no round runs.
         let mut wide: Lane<Label, Vec<Recipe>> = Lane::default();
         for (head, body) in scc.rules.iter().filter(|(h, _)| !members.has(*h)) {
             let rs = self.recipes(store, &resolve, body).ok()?;
-            // The rounds run no negated pair. Declining is decided before
-            // anything runs or is added.
-            if rs
-                .iter()
-                .any(|r| !r.without.is_empty() || operands(r).count() > MAX_OPERANDS)
-            {
-                return None;
-            }
             wide.at(*head).extend(rs);
         }
         let mut seeds = Vec::new();
