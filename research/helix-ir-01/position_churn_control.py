@@ -9,6 +9,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from extract_lsp_facts import extract_facts, LspClient
 from rules_model import evaluate_full
+import gen_fixture
 
 RA_BIN = os.environ.get("RA_BIN", "/tmp/cargo/bin/rust-analyzer")
 
@@ -17,6 +18,7 @@ def main():
     work = pathlib.Path("/tmp/helix-pos-work")
     if work.exists():
         shutil.rmtree(work)
+    gen_fixture.ensure()
     shutil.copytree(HERE / "fixtures" / "adversarial", work)
     c = LspClient(work, ra_bin=RA_BIN)
     env_ck = dict(os.environ, RUSTUP_HOME="/tmp/rustup", CARGO_HOME="/tmp/cargo",

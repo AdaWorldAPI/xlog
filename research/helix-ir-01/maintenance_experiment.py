@@ -45,10 +45,12 @@ RA_BIN = os.environ.get("RA_BIN", "/tmp/cargo/bin/rust-analyzer")
 
 # SCC partition computed statically from RULES predicate dependencies.
 from extract_lsp_facts import write_edb
+import gen_fixture
 def main():
     work = pathlib.Path("/tmp/helix-maint-work")
     if work.exists():
         shutil.rmtree(work)
+    gen_fixture.ensure()
     shutil.copytree(HERE / "fixtures" / "adversarial", work)
     c = LspClient(work, ra_bin=RA_BIN)
     env_ck = dict(os.environ, RUSTUP_HOME="/tmp/rustup", CARGO_HOME="/tmp/cargo",

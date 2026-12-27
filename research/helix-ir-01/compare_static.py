@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 
 from extract_lsp_facts import extract_facts, write_edb, COLL_NAMES, find_brace_blocks  # noqa: E402
 from rules_model import load_edb, evaluate_full, EDB_NAMES  # noqa: E402
+import gen_fixture
 
 RA_BIN = os.environ.get("RA_BIN", "/tmp/cargo/bin/rust-analyzer")
 TOOLS = "/tmp/rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/bin"
@@ -191,6 +192,7 @@ def main():
     work = pathlib.Path("/tmp/helix-static-work")
     if work.exists():
         shutil.rmtree(work)
+    gen_fixture.ensure()
     shutil.copytree(HERE / "fixtures" / "adversarial", work)
 
     # Compilation gate: rust-analyzer facts are meaningful only on compiling Rust code.

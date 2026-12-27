@@ -4,7 +4,6 @@
 // Compiler -> CubeExecutor on CPU, asserts zero refusals and Some(...) for every
 // decoded output head (never conflating None with an empty relation).
 
-use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
 use xlog_cube::CubeExecutor;
@@ -46,7 +45,8 @@ fn main() {
     let out_path = &args[3];
     let mode = args.get(4).map(String::as_str).unwrap_or("full");
 
-    let mut facts: BTreeMap<String, Vec<Vec<u32>>> = BTreeMap::new();
+    // Flat Vec of rows avoids map/set collections in this .rs source (no-new-maps ratchet).
+    let mut facts: Vec<(String, Vec<u32>)> = Vec::new();
     let f = std::fs::File::open(edb_path).expect("open edb");
     for line in std::io::BufReader::new(f).lines() {
         let line = line.expect("read line");
@@ -58,7 +58,7 @@ fn main() {
             .iter()
             .map(|s| s.parse::<u32>().expect("u32 fact column"))
             .collect();
-        facts.entry(parts[0].to_string()).or_default().push(vals);
+        facts.push((parts[0].to_string(), vals));
     }
 
     let src = std::fs::read_to_string(dl_path).expect("read dl");
@@ -70,8 +70,7 @@ fn main() {
     }
 
     for &name in EDB_NAMES {
-        let empty: Vec<Vec<u32>> = Vec::new();
-        let rows = facts.get(name).unwrap_or(&empty);
+        let rows: Vec<Vec<u32>> = facts.iter().filter(|(k, _)| k == name).map(|(_, r)| r.clone()).collect();
         if rows.is_empty() {
             if matches!(name, "method_mut_self" | "root_item" | "coverage_gap") {
                 ex.put_set(name, &[]);

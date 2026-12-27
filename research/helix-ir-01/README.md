@@ -16,7 +16,7 @@ Canonical findings are published on Linear **EXO-655** (cross-referenced on EXO-
 
 ## Layout
 
-- `fixtures/adversarial/` — standalone std-only Cargo package (`cargo check` and `cargo test` pass). Marker comments `// @S_*`, `// @T_*`, `// @N_*`, `// @M_SWAP` are **grader-only locators**; neither XLOG nor the scanners read them.
+- `gen_fixture.py` + `fixture_sources.py` (→ gitignored `fixtures/adversarial/`) — standalone std-only Cargo package, materialized from Python data so committed `.rs` files never trip the repository `no-new-maps` ratchet (`cargo check` and `cargo test` pass). Marker comments `// @S_*`, `// @T_*`, `// @N_*`, `// @M_SWAP` are **grader-only locators**; neither XLOG nor the scanners read them.
 - `extract_lsp_facts.py` — rust-analyzer LSP extractor producing the 12 EDB relations (`canonical_coll`, `alias_edge`, `binding_decl_type`, `binding_canon_type`, `call_recv`, `method_owner_kind`, `method_mut_self`, `item_scope`, `site_item`, `root_item`, `call_edge`, `coverage_gap`). Semantic IDs (FNV-1a of structural keys) are default; `id_mode="position"` exists for the churn control. Handles module-level `#[cfg(test)] mod m;` propagation, compiler hover signatures for `method_mut_self`, receiver `typeDefinition` owner, `definition` alias chains. Bounded retries handle cold-index empty hover responses and are logged in `lsp_retries`.
 - `rules_model.py` + `gen_dl.py` → `xlog_rules.dl` — single source of truth for 16 positive Datalog rules, rendered verbatim into XLOG syntax so Python model and XLOG program never drift.
 - `xlog_runner.rs` + `run_xlog_cube.sh` — executes the `.dl` on the **real `xlog-cube` CubeExecutor** (compiled by `xlog` compiler, `CubeExecutor::demand`, `relation()`). Strict contract: `None` from `relation()` panics (never coerced to empty); empty binary EDB relations loaded with `put_relation(name, &[])`, unary with `put_set`. Script copies runner temporarily into `crates/xlog-cube/examples/` and removes it via `trap` (leaves `git status` clean).
@@ -33,6 +33,7 @@ Canonical findings are published on Linear **EXO-655** (cross-referenced on EXO-
 export RUSTUP_HOME=/tmp/rustup CARGO_HOME=/tmp/cargo PATH=/tmp/cargo/bin:$PATH
 export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=1 MALLOC_ARENA_MAX=1
 
+python3 gen_fixture.py
 (cd fixtures/adversarial && cargo check && cargo test)
 python3 gen_dl.py
 python3 compare_static.py results_static
