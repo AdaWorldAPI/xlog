@@ -27,6 +27,16 @@ impl Ordinal for Label {
     }
 }
 
+/// How many of the lowest ids of a map: at most as many as it has positions.
+impl Ordinal for u16 {
+    fn at(self) -> usize {
+        usize::from(self)
+    }
+    fn of(at: usize) -> Self {
+        at as u16
+    }
+}
+
 /// The compiler numbers relations from zero.
 impl Ordinal for RelId {
     fn at(self) -> usize {
