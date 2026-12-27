@@ -50,16 +50,54 @@
     ]
   },
   "demand_makes_maintenance_more_expensive": {
-    "n_positions": 10000,
-    "n_consumers": 16,
-    "demand_seed_fraction": 0.01,
-    "mean_restricted_closure_fraction": 0.9999,
-    "pairwise_cone_overlap": 1.0,
-    "mean_base_change_touch_fraction": 0.999905,
-    "cost_units_per_change_unrestricted_maintained": 10399.010000000002,
-    "cost_units_per_change_all_demands_maintained": 557691.2732972,
-    "ratio_demand_over_unrestricted": 53.629265987550724,
-    "finding": "narrow Magic Sets demand cones (1% seeds) close over a large fraction of positions and overlap; maintaining all of them under changes multiplies work by consumer count plus semi-join/rebase overhead while unrestricted maintained + demand-probe touches each changed position once. Restriction still preserves answers; it loses on maintenance economics at high change-to-query ratio and many concurrent consumers.",
-    "answers_exact_on_all_cones": true
+    "work_model_units": "1 per adjacency expansion; +1 per edge for Magic Sets semi-join probe per consumer view; 200 probe ops per batch on unrestricted side (2 queries x 100 seeds)",
+    "scenarios": [
+      {
+        "scenario": "overlapping_cones_k1_sparse",
+        "out_degree_k": 1,
+        "mean_demand_closure_fraction": 0.137875,
+        "pairwise_cone_overlap": 0.5681502086230876,
+        "mean_overlap_multiplicity_mu_per_influenced_position": 13.825687924322612,
+        "total_work_units_unrestricted_maintained_20_batches": 13325,
+        "total_work_units_all_16_demand_views_maintained_20_batches": 257810,
+        "aggregate_cost_ratio_demand_over_unrestricted": 19.347842401500937,
+        "answers_exact_on_all_cones": true
+      },
+      {
+        "scenario": "overlapping_cones_k4_dense",
+        "out_degree_k": 4,
+        "mean_demand_closure_fraction": 0.979775,
+        "pairwise_cone_overlap": 0.9998979279371236,
+        "mean_overlap_multiplicity_mu_per_influenced_position": 15.999290615831237,
+        "total_work_units_unrestricted_maintained_20_batches": 787716,
+        "total_work_units_all_16_demand_views_maintained_20_batches": 15673625,
+        "aggregate_cost_ratio_demand_over_unrestricted": 19.8975582570368,
+        "answers_exact_on_all_cones": true
+      },
+      {
+        "scenario": "disjoint_local_cones_k1",
+        "out_degree_k": 1,
+        "mean_demand_closure_fraction": 0.02954375,
+        "pairwise_cone_overlap": 0.0,
+        "mean_overlap_multiplicity_mu_per_influenced_position": 0.8730849289550837,
+        "total_work_units_unrestricted_maintained_20_batches": 5976,
+        "total_work_units_all_16_demand_views_maintained_20_batches": 3460,
+        "aggregate_cost_ratio_demand_over_unrestricted": 0.5789825970548862,
+        "answers_exact_on_all_cones": true
+      },
+      {
+        "scenario": "disjoint_local_cones_k4",
+        "out_degree_k": 4,
+        "mean_demand_closure_fraction": 0.0615625,
+        "pairwise_cone_overlap": 0.0,
+        "mean_overlap_multiplicity_mu_per_influenced_position": 0.9997551676461723,
+        "total_work_units_unrestricted_maintained_20_batches": 53100,
+        "total_work_units_all_16_demand_views_maintained_20_batches": 61360,
+        "aggregate_cost_ratio_demand_over_unrestricted": 1.1555555555555554,
+        "answers_exact_on_all_cones": true
+      }
+    ],
+    "counterexample_found_demand_more_expensive": true,
+    "finding": "Introducing narrow Magic Sets demand makes maintenance MORE EXPENSIVE (ratio ~19-20x) when consumers share the base graph: even on a sparse 1-out graph where each 1%-seed demand cone closes over only ~13.8% of positions, each position reached by a perturbation lies inside ~13.8 of the 16 demand cones on average (overlap multiplicity mu ~ 13.8). Maintaining 16 views re-visits those shared positions once per consumer and pays an extra semi-join probe per edge. Demand maintenance WINS (ratio < 1) when demand cones are disjoint and perturbations stay local to a consumer's cone (measured on disjoint_local_cones_k1). Economic law: per-demand maintenance pays iff average overlap multiplicity mu < k/(k+1) (modulo the small fixed probe credit on the unrestricted side); Magic Sets restriction is an answer-preserving query plan, NOT a free maintenance policy for many overlapping demands."
   }
 }

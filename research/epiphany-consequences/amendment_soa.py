@@ -109,7 +109,7 @@ def run():
         "residual_matrix_rank": rank_perm, "nonzeros": nonzero_resid, "matrix_cells": n_id * n_id,
         "rank8_factor_approx_relative_error": rel_err_rank8,
         "sparse_edge_tenant_list_entries": nonzero_resid,
-        "conclusion": "a sparse but high-rank residual (identity/permutation join) cannot be absorbed into k small SoA factor lanes (rank-8 error ~95%), yet its sparse edge-tenant list is tiny (64 entries). SoA absolute properties and edge-tenant sparse residuals are complementary, never substitutes for each other.",
+        "conclusion": "a sparse but high-rank residual (identity/permutation join) cannot be absorbed into k small SoA factor lanes (rank-8 SVD relative error measured in this run: 0.9354), yet its sparse edge-tenant list is tiny (64 entries). SoA absolute properties and edge-tenant sparse residuals are complementary, never substitutes for each other.",
     }
 
     # --- Counterexample 3: context/frame rebase with zero row changes ---
