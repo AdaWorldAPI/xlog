@@ -54,7 +54,7 @@
 //! - `ChainJoin { l, r, left_key, right_key, output_columns }` and
 //!   `Project { Join { l, r, [k], [k], Inner }, columns }`, where each side is
 //!   `Scan(rel)` or `Filter { Scan(rel), col == const }` on the side's free
-//!   column.
+//!   column. A side with another filter makes the body one of the next kind.
 //!
 //! - `Project { Filter { join tree, col != col ∧ … }, columns }`: one
 //!   conjunctive body, each `!=` a distinctness pair the cube clears inside
@@ -70,7 +70,10 @@
 //! the body's eight variables, and a joined relation may have at most as many
 //! rows as the tile has positions (256); past either limit the rule is
 //! refused. A filter may be any conjunction of `col == col`, `col != col` and
-//! `col == const`; a constant restricts its variable to a one-element set.
+//! comparisons of a column with a `u32` or `u64` constant. A comparison is
+//! made once per id of the map and restricts its variable to the set of ids
+//! that pass; the joined rows are never compared. A constant of another type,
+//! and an order between two columns, need the columns' types and are refused.
 //!
 //! A body may hold negated atoms over relations of earlier components, with
 //! at most two free variables each (the `negation` module). A negated member
@@ -211,8 +214,6 @@ pub enum Refusal {
     FilterColumn,
     /// A constant outside `u32`.
     Constant,
-    /// A bound on the join column.
-    BoundOnJoinColumn,
     /// A computed or out-of-range output column.
     OutputColumn,
     /// A join key outside its input or outside a binary relation.
@@ -247,7 +248,7 @@ pub enum Refusal {
     Deferred(Label, String),
     /// A substitution was refused before any body was built.
     Unfold(&'static str),
-    /// A filter other than `col != col` over a join.
+    /// A filter other than the comparisons a conjunctive body can hold.
     JoinFilter,
     /// A wide relation read without a recipe: one of its rules did not
     /// flatten to a conjunctive body.
@@ -280,7 +281,6 @@ impl fmt::Display for Refusal {
             Refusal::Filter => write!(f, "filter other than `col == const`"),
             Refusal::FilterColumn => write!(f, "filter column outside a binary relation"),
             Refusal::Constant => write!(f, "constant outside u32"),
-            Refusal::BoundOnJoinColumn => write!(f, "bound on the join column"),
             Refusal::OutputColumn => write!(f, "computed or out-of-range output column"),
             Refusal::JoinKey => write!(f, "join key outside its input"),
             Refusal::NotBinary(l) => write!(f, "label {l} is not a binary relation in the cube"),
@@ -301,7 +301,10 @@ impl fmt::Display for Refusal {
             Refusal::ReadsRefused(l) => write!(f, "reads refused relation (label {l})"),
             Refusal::Deferred(l, why) => write!(f, "label {l} must be a relation: {why}"),
             Refusal::Unfold(why) => write!(f, "substitution refused: {why}"),
-            Refusal::JoinFilter => write!(f, "filter over a join other than `col != col`"),
+            Refusal::JoinFilter => write!(
+                f,
+                "filter other than `col == col`, `col != col` and a column against a u32 constant"
+            ),
             Refusal::NoRecipe(l) => write!(f, "wide relation (label {l}) has no recipe"),
             Refusal::NegatedMember(l) => {
                 write!(f, "negates label {l}, a member of its own recursive SCC")
@@ -439,6 +442,8 @@ struct Flat {
     distinct: Vec<(usize, usize)>,
     /// Columns that must hold a constant.
     constants: Vec<(usize, u32)>,
+    /// Columns compared with a constant.
+    tests: Vec<(usize, Test)>,
     /// The joined-row columns the body keeps.
     columns: Vec<usize>,
     /// The negated atoms: the relation, and the joined-row columns that are
@@ -496,6 +501,9 @@ struct Store {
     /// Per position of the map whose id some filter compares with, that id as a
     /// one-element set.
     singletons: Lane<u8, u32>,
+    /// The lowest ids of the map as a set, by how many they are: the ids below
+    /// a bound some filter compares with, the ids up to one, and all of them.
+    lowest: Lane<u16, u32>,
     /// The empty set, which a constant that is no id of the map stands for.
     nothing: Option<u32>,
     /// The negated atoms prepared so far, by [`negation::key`].
@@ -582,6 +590,60 @@ impl Store {
             Some(at) => self.singletons.get(at).copied(),
             None => self.nothing,
         }
+    }
+
+    /// How many ids of the map are below `v`, up to `v`, and there are.
+    fn cuts(&self, v: u64) -> Result<[u16; 3], CubeRefusal> {
+        let map = self
+            .table
+            .map(&self.table.seal(), TILE)
+            .map_err(CubeRefusal::Map)?;
+        let mut cuts = [0; 3];
+        for &id in map.globals() {
+            cuts[0] += u16::from(id < v);
+            cuts[1] += u16::from(id <= v);
+            cuts[2] += 1;
+        }
+        Ok(cuts)
+    }
+
+    /// Hold the sets that comparisons with `v` read.
+    fn add_cuts(&mut self, v: u64) -> Result<(), CubeRefusal> {
+        let [below, upto, all] = self.cuts(v)?;
+        for n in [below, upto, all] {
+            if self.lowest.has(n) {
+                continue;
+            }
+            let map = self
+                .table
+                .map(&self.table.seal(), TILE)
+                .map_err(CubeRefusal::Map)?;
+            // The ids are in no order: of the three, the bound that `n` counts.
+            let ids = map.globals().iter().filter(|&&id| match n {
+                n if n == all => true,
+                n if n == upto => id <= v,
+                _ => id < v,
+            });
+            let ids: Vec<u32> = ids.map(|&g| g as u32).collect();
+            let set = self.cube.add_set(&self.table, &ids)?;
+            self.lowest.put(n, set);
+        }
+        Ok(())
+    }
+
+    /// The ids of the map that pass `test`.
+    fn passing(&self, test: Test) -> Option<SetExpr> {
+        let [below, upto, all] = self.cuts(test.v).ok()?;
+        let set = |n: u16| Some(SetExpr::Set(*self.lowest.get(n)?));
+        let but = SetExpr::and_not;
+        Some(match test.op {
+            CompareOp::Lt => set(below)?,
+            CompareOp::Le => set(upto)?,
+            CompareOp::Gt => but(set(all)?, set(upto)?),
+            CompareOp::Ge => but(set(all)?, set(below)?),
+            CompareOp::Eq => but(set(upto)?, set(below)?),
+            CompareOp::Ne => but(set(all)?, but(set(upto)?, set(below)?)),
+        })
     }
 
     /// Add a head's rows: a head wider than two as an n-ary relation (its id
@@ -1069,17 +1131,21 @@ impl CubeExecutor {
             joined,
             by_row: Lane::default(),
             singletons: Lane::default(),
+            lowest: Lane::default(),
             nothing: None,
             negated: HashMap::new(),
             values: Lane::default(),
             universe: None,
         };
-        let mut constants = Vec::new();
+        let mut filters = Conjuncts::default();
         for rule in plan.rules_by_scc.iter().flatten() {
-            filter_constants(&rule.body, &mut constants);
+            filter_constants(&rule.body, &mut filters);
         }
-        for v in constants {
+        for (_, v) in filters.constants {
             store.add_constant(v).map_err(PlanRefusal::Cube)?;
+        }
+        for (_, test) in filters.tests {
+            store.add_cuts(test.v).map_err(PlanRefusal::Cube)?;
         }
         let mut reingested: Vec<(Label, String)> = Vec::new();
         // One-column relations: stored sets, and the expressions of the
@@ -1782,8 +1848,8 @@ impl CubeExecutor {
             let rs = self.recipes(store, resolve, body)?;
             return Self::run_recipes(store, &rs);
         }
-        // A filter `single` does not read (`!=`, several conditions) is a
-        // recipe too.
+        // A filter `single` does not read (another comparison, several
+        // conditions) is a recipe too.
         let filter = match body {
             RirNode::Project { input, .. } => input.as_ref(),
             other => other,
@@ -1792,7 +1858,6 @@ impl CubeExecutor {
             if matches!(input.as_ref(), RirNode::Scan { .. })
                 && eq_cols(predicate).is_none()
                 && eq_const(predicate).is_err()
-                && Conjuncts::of(predicate).is_ok()
             {
                 let rs = self.recipes(store, resolve, body)?;
                 return Self::run_recipes(store, &rs);
@@ -1874,13 +1939,18 @@ impl CubeExecutor {
                 right_key,
                 output_columns,
                 ..
-            } => self.join(
+            } if binds(left, *left_key) && binds(right, *right_key) => self.join(
                 store,
                 resolve,
                 (left, *left_key),
                 (right, *right_key),
                 output_columns,
             ),
+            // A side filtered by more than a constant on its free column.
+            RirNode::ChainJoin { .. } => {
+                let rs = self.recipes(store, resolve, body)?;
+                Self::run_recipes(store, &rs)
+            }
             RirNode::Project { input, columns } => match input.as_ref() {
                 RirNode::Join {
                     left,
@@ -1888,13 +1958,19 @@ impl CubeExecutor {
                     left_keys,
                     right_keys,
                     join_type: JoinType::Inner,
-                } if left_keys.len() == 1 && right_keys.len() == 1 => self.join(
-                    store,
-                    resolve,
-                    (left, left_keys[0]),
-                    (right, right_keys[0]),
-                    columns,
-                ),
+                } if left_keys.len() == 1
+                    && right_keys.len() == 1
+                    && binds(left, left_keys[0])
+                    && binds(right, right_keys[0]) =>
+                {
+                    self.join(
+                        store,
+                        resolve,
+                        (left, left_keys[0]),
+                        (right, right_keys[0]),
+                        columns,
+                    )
+                }
                 // A join on several keys (a correlated demand, `edge(X, Y),
                 // magic(X, Y)`) or a join tree: one conjunctive body, run by
                 // the same flattening as a multi-way fallback.
@@ -1987,13 +2063,8 @@ impl CubeExecutor {
             .collect())
     }
 
-    fn side(
-        &self,
-        resolve: &Resolve<'_>,
-        pos: usize,
-        node: &RirNode,
-        key: usize,
-    ) -> Result<Side, Refusal> {
+    /// One side of a join that [`binds`].
+    fn side(&self, resolve: &Resolve<'_>, pos: usize, node: &RirNode) -> Result<Side, Refusal> {
         match node {
             RirNode::Scan { rel } => Ok(Side {
                 rel: resolve(self.label(*rel)?, pos)?,
@@ -2004,9 +2075,6 @@ impl CubeExecutor {
                     return Err(Refusal::FilterOver(kind(input)));
                 };
                 let (col, v) = eq_const(predicate)?;
-                if col == key || col > 1 {
-                    return Err(Refusal::BoundOnJoinColumn);
-                }
                 Ok(Side {
                     rel: resolve(self.label(*rel)?, pos)?,
                     bound: Some((col, v)),
@@ -2045,8 +2113,8 @@ impl CubeExecutor {
                 _ => Err(Refusal::OutputColumn),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let l = self.side(resolve, 0, left, lk)?;
-        let r = self.side(resolve, 1, right, rk)?;
+        let l = self.side(resolve, 0, left)?;
+        let r = self.side(resolve, 1, right)?;
         let (lv, rv) = (Self::view(store, l)?, Self::view(store, r)?);
         let j = store
             .cube
@@ -2098,6 +2166,7 @@ impl CubeExecutor {
             class,
             distinct,
             constants,
+            tests,
             columns,
             negated,
         } = flatten_body(body, &arity)?;
@@ -2150,6 +2219,12 @@ impl CubeExecutor {
                 restrict.push(Restrict {
                     var,
                     set: SetExpr::Set(set),
+                });
+            }
+            for &(c, test) in &tests {
+                restrict.push(Restrict {
+                    var: var(class[c])?,
+                    set: store.passing(test).ok_or(Refusal::Constant)?,
                 });
             }
             let mut without = Vec::new();
@@ -2531,12 +2606,64 @@ fn flatten_body(body: &RirNode, arity: &Arity<'_>) -> Result<Flat, Refusal> {
     }
 }
 
+/// A comparison `col op v`. An id of a `u32` or `u64` column is its value.
+#[derive(Clone, Copy)]
+struct Test {
+    op: CompareOp,
+    v: u64,
+}
+
+impl Test {
+    fn passes(self, id: u32) -> bool {
+        let id = u64::from(id);
+        match self.op {
+            CompareOp::Eq => id == self.v,
+            CompareOp::Ne => id != self.v,
+            CompareOp::Lt => id < self.v,
+            CompareOp::Le => id <= self.v,
+            CompareOp::Gt => id > self.v,
+            CompareOp::Ge => id >= self.v,
+        }
+    }
+
+    /// The column and the test of a comparison with a `u32` or `u64` constant,
+    /// which may stand on either side.
+    fn of(predicate: &Expr) -> Option<(usize, Self)> {
+        let Expr::Compare { left, op, right } = predicate else {
+            return None;
+        };
+        let (c, op, v) = match (left.as_ref(), right.as_ref()) {
+            (Expr::Column(c), Expr::Const(v)) => (*c, *op, v),
+            (Expr::Const(v), Expr::Column(c)) => (*c, mirrored(*op), v),
+            _ => return None,
+        };
+        let v = match v {
+            ConstValue::U32(v) => u64::from(*v),
+            ConstValue::U64(v) => *v,
+            _ => return None,
+        };
+        Some((c, Self { op, v }))
+    }
+}
+
+/// The operator with its sides exchanged.
+fn mirrored(op: CompareOp) -> CompareOp {
+    match op {
+        CompareOp::Lt => CompareOp::Gt,
+        CompareOp::Le => CompareOp::Ge,
+        CompareOp::Gt => CompareOp::Lt,
+        CompareOp::Ge => CompareOp::Le,
+        CompareOp::Eq | CompareOp::Ne => op,
+    }
+}
+
 /// The conjuncts of a filter a conjunctive body can hold, by kind.
 #[derive(Default)]
 struct Conjuncts {
     equal: Vec<(usize, usize)>,
     distinct: Vec<(usize, usize)>,
     constants: Vec<(usize, u32)>,
+    tests: Vec<(usize, Test)>,
 }
 
 impl Conjuncts {
@@ -2544,6 +2671,7 @@ impl Conjuncts {
         self.equal.iter().all(|&(a, b)| row[a] == row[b])
             && self.distinct.iter().all(|&(a, b)| row[a] != row[b])
             && self.constants.iter().all(|&(c, v)| row[c] == v)
+            && self.tests.iter().all(|&(c, t)| t.passes(row[c]))
     }
 
     fn of(predicate: &Expr) -> Result<Self, Refusal> {
@@ -2571,11 +2699,12 @@ impl Conjuncts {
                 return Ok(());
             }
         }
-        match eq_const(predicate) {
-            Ok(c) => self.constants.push(c),
-            Err(Refusal::Constant) => return Err(Refusal::Constant),
-            Err(_) => return Err(Refusal::JoinFilter),
+        if let Ok(c) = eq_const(predicate) {
+            self.constants.push(c);
+            return Ok(());
         }
+        self.tests
+            .push(Test::of(predicate).ok_or(Refusal::JoinFilter)?);
         Ok(())
     }
 
@@ -2585,6 +2714,7 @@ impl Conjuncts {
         pairs
             .map(|&(a, b)| a.max(b))
             .chain(self.constants.iter().map(|&(c, _)| c))
+            .chain(self.tests.iter().map(|&(c, _)| c))
             .max()
     }
 }
@@ -2676,6 +2806,7 @@ fn flatten(
                     .extend(c.distinct.iter().map(|&(a, b)| (own[a], own[b])));
                 flat.constants
                     .extend(c.constants.iter().map(|&(c, v)| (own[c], v)));
+                flat.tests.extend(c.tests.iter().map(|&(c, t)| (own[c], t)));
                 Ok(own)
             }
             // Plain columns inside the tree: what is left of a ground atom.
@@ -2754,7 +2885,6 @@ fn flatten(
     Ok(flat)
 }
 
-/// `col == const`, the only filter admitted.
 /// What a single-relation body keeps.
 #[derive(Clone, Copy)]
 enum Keep {
@@ -2800,6 +2930,16 @@ fn eq_cols(predicate: &Expr) -> Option<(usize, usize)> {
     }
 }
 
+/// Whether a join can bind this side as it stands: no filter, or `col ==
+/// const` on the column beside the key.
+fn binds(side: &RirNode, key: usize) -> bool {
+    let RirNode::Filter { predicate, .. } = side else {
+        return true;
+    };
+    eq_const(predicate).is_ok_and(|(c, _)| c <= 1 && c != key)
+}
+
+/// `col == const` for a constant an id can be.
 fn eq_const(predicate: &Expr) -> Result<(usize, u32), Refusal> {
     let Expr::Compare {
         left,
@@ -2832,12 +2972,13 @@ fn mask_rows(store: &Store, mask: &[u64]) -> Vec<Vec<u32>> {
         .collect()
 }
 
-/// Every constant an equality filter in `n` compares with.
-fn filter_constants(n: &RirNode, out: &mut Vec<u32>) {
+/// Every comparison with a constant in a filter of `n`.
+fn filter_constants(n: &RirNode, out: &mut Conjuncts) {
     match n {
         RirNode::Filter { input, predicate } => {
             if let Ok(c) = Conjuncts::of(predicate) {
-                out.extend(c.constants.iter().map(|&(_, v)| v));
+                out.constants.extend(c.constants);
+                out.tests.extend(c.tests);
             }
             filter_constants(input, out);
         }
