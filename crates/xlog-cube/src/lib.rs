@@ -138,7 +138,7 @@
 //! with only some of its rules applied.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use lance_graph_contract::codebook::Codebook;
@@ -167,7 +167,6 @@ mod count;
 mod ground;
 mod lanes;
 mod negation;
-mod rows;
 mod sets;
 mod values;
 
@@ -475,7 +474,7 @@ enum Demand {
 /// A data relation's identity: its 1-byte index in the program's codebook.
 type Label = u8;
 
-use rows::Rows;
+type Rows = BTreeSet<Vec<u32>>;
 
 /// Which cube relation an atom reads, given the relation and the atom's
 /// position in the body.
@@ -1236,7 +1235,7 @@ impl CubeExecutor {
 
     pub fn relation(&self, name: &str) -> Option<Vec<Vec<u32>>> {
         if let Some(rows) = self.vocab.index_of(name).and_then(|l| self.out.get(l)) {
-            return Some(rows.iter().map(|r| r.to_vec()).collect());
+            return Some(rows.iter().cloned().collect());
         }
         let (_, given) = self.host.iter().find(|(n, _)| n == name)?;
         if let Some(ids) = &given.set {
@@ -1545,7 +1544,7 @@ impl CubeExecutor {
                     self.value_scc(&mut store, &current, &scc.rules, &produced, valued)
                         .map(|mut heads| {
                             for (m, rows) in put.iter() {
-                                heads.at(m).extend(rows.iter().map(|r| r.to_vec()));
+                                heads.at(m).extend(rows.iter().cloned());
                             }
                             heads
                         })
@@ -1590,7 +1589,7 @@ impl CubeExecutor {
                     self.plain_scc(&mut store, &current, scc, &undemanded, &mut undecoded)
                         .map(|mut heads| {
                             for (m, rows) in put.iter() {
-                                heads.at(m).extend(rows.iter().map(|r| r.to_vec()));
+                                heads.at(m).extend(rows.iter().cloned());
                             }
                             heads
                         })
@@ -1943,7 +1942,7 @@ impl CubeExecutor {
                 .as_ref()
                 .and_then(|l| l.first())
                 .map_or_else(
-                    || heads.get(head).and_then(|r| r.first()).map(|r| r.len()),
+                    || heads.get(head).and_then(|r| r.first()).map(Vec::len),
                     |r| Some(r.head.len()),
                 )
                 .is_some_and(|w| w > 2);
@@ -2004,7 +2003,7 @@ impl CubeExecutor {
                     .filter(|r| !all.contains(r))
                     .collect();
                 grew |= !new.is_empty();
-                all.extend(new.iter().map(|r| r.to_vec()));
+                all.extend(new.iter().cloned());
                 // A one-column member is a set, and its atoms read the whole
                 // of it every round.
                 if store.columns.get(m) == Some(&1) {
@@ -3312,10 +3311,8 @@ fn lookup(ids: &Lane<Label, u32>, l: Label) -> Result<u32, Refusal> {
 }
 
 /// Rows read in place.
-fn refs<'a, R: AsRef<[u32]> + ?Sized + 'a>(
-    rows: impl IntoIterator<Item = &'a R>,
-) -> Vec<&'a [u32]> {
-    rows.into_iter().map(AsRef::as_ref).collect()
+fn refs<'a>(rows: impl IntoIterator<Item = &'a Vec<u32>>) -> Vec<&'a [u32]> {
+    rows.into_iter().map(Vec::as_slice).collect()
 }
 
 /// Rows as pairs, when every row has two columns.
