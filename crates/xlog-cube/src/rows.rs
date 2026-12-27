@@ -245,7 +245,7 @@ mod tests {
         assert!(arity0.contains(&[]));
         assert_eq!(arity0.first(), Some(&[][..]));
         assert_eq!(arity0.iter().count(), 1);
-        assert_eq!(arity0.into_iter().collect::<Vec<_>>(), vec![vec![]]);
+        assert_eq!(arity0.into_iter().collect::<Vec<_>>(), vec![Vec::<u32>::new()]);
         let rows: Rows = vec![vec![5u32], vec![2], vec![5], vec![9]]
             .into_iter()
             .collect();
