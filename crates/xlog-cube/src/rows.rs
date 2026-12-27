@@ -1,0 +1,248 @@
+//! Flat, sorted-unique arena of relation rows for the CPU path.
+//!
+//! Replaces `BTreeSet<Vec<u32>>` for `Rows` in `xlog-cube`: rows of one relation
+//! have one width `w`, are packed contiguously in `buf` and kept sorted and
+//! deduplicated in place on each batch extension. There are no BTree node
+//! allocations and no per-row `Vec` heap allocations inside the arena; owned
+//! `Vec<u32>` rows are materialized only where a caller consumes by value.
+//!
+//! Semantics: a derived relation's rows are a set (each tuple present once, in
+//! deterministic lexicographic order). Multiplicity of *body variable
+//! bindings* is a separate concern owned by aggregate evaluation (`count.rs`
+//! via cube pair counts), never by duplicating head rows here.
+
+/// A set of equal-width rows stored in a contiguous, lexicographically sorted
+/// and deduplicated `u32` buffer.
+pub(crate) struct Rows {
+    width: usize,
+    buf: Vec<u32>,
+    /// Reused compaction buffer so `normalize` does not allocate per batch.
+    scratch: Vec<u32>,
+}
+
+impl Rows {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Number of distinct rows currently held.
+    pub(crate) fn len(&self) -> usize {
+        if self.width == 0 {
+            0
+        } else {
+            self.buf.len() / self.width
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
+    /// Membership test by binary search over the sorted arena.
+    pub(crate) fn contains(&self, row: &[u32]) -> bool {
+        if self.width == 0 || row.len() != self.width {
+            return false;
+        }
+        let w = self.width;
+        let (mut lo, mut hi) = (0usize, self.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            match self.buf[mid * w..(mid + 1) * w].cmp(row) {
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+            }
+        }
+        false
+    }
+
+    pub(crate) fn first(&self) -> Option<&[u32]> {
+        if self.width == 0 || self.buf.is_empty() {
+            None
+        } else {
+            Some(&self.buf[..self.width])
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &[u32]> {
+        let w = self.width;
+        self.buf
+            .chunks_exact(w.max(1))
+            .take(if w == 0 { 0 } else { self.buf.len() / w })
+    }
+
+    /// Adds a batch of rows (each an owned tuple, already produced by a rule or
+    /// recipe), then restores sorted-unique order once for the whole batch.
+    pub(crate) fn extend<I: IntoIterator<Item = Vec<u32>>>(&mut self, rows: I) {
+        let mut added = false;
+        for row in rows {
+            if self.width == 0 && !row.is_empty() {
+                self.width = row.len();
+            }
+            if self.width != 0 && row.len() == self.width {
+                self.buf.extend_from_slice(&row);
+                added = true;
+            }
+        }
+        if added {
+            self.normalize();
+        }
+    }
+
+    fn normalize(&mut self) {
+        let w = self.width;
+        let n = self.buf.len() / w;
+        if n <= 1 {
+            return;
+        }
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_unstable_by(|&a, &b| self.buf[a * w..(a + 1) * w].cmp(&self.buf[b * w..(b + 1) * w]));
+        self.scratch.clear();
+        let mut last: Option<usize> = None;
+        for &i in &order {
+            if last.is_some_and(|p| self.buf[p * w..(p + 1) * w] == self.buf[i * w..(i + 1) * w]) {
+                continue;
+            }
+            self.scratch.extend_from_slice(&self.buf[i * w..(i + 1) * w]);
+            last = Some(i);
+        }
+        std::mem::swap(&mut self.buf, &mut self.scratch);
+    }
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            buf: Vec::new(),
+            scratch: Vec::new(),
+        }
+    }
+}
+
+impl FromIterator<Vec<u32>> for Rows {
+    fn from_iter<I: IntoIterator<Item = Vec<u32>>>(rows: I) -> Self {
+        let mut out = Self::new();
+        out.extend(rows);
+        out
+    }
+}
+
+impl Clone for Rows {
+    fn clone(&self) -> Self {
+        Self {
+            width: self.width,
+            buf: self.buf.clone(),
+            scratch: Vec::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Rows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+impl PartialEq for Rows {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+impl Eq for Rows {}
+
+impl<'a> IntoIterator for &'a Rows {
+    type Item = &'a [u32];
+    type IntoIter = Box<dyn Iterator<Item = &'a [u32]> + 'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        Box::new(self.iter())
+    }
+}
+
+impl IntoIterator for Rows {
+    type Item = Vec<u32>;
+    type IntoIter = std::vec::IntoIter<Vec<u32>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        if self.width == 0 {
+            return Vec::new().into_iter();
+        }
+        self.buf
+            .chunks_exact(self.width)
+            .map(<[u32]>::to_vec)
+            .collect::<Vec<Vec<u32>>>()
+            .into_iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Rows;
+
+    fn oracle(mut rows: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    }
+
+    #[test]
+    fn batches_dedup_and_stay_sorted_against_vec_oracle() {
+        let batches = [
+            vec![vec![3, 1, 4], vec![1, 5, 9], vec![3, 1, 4], vec![2, 6, 5]],
+            vec![vec![1, 5, 9], vec![0, 0, 0], vec![9, 9, 9], vec![2, 6, 5]],
+            vec![vec![0, 0, 0], vec![7, 7, 7]],
+        ];
+        let mut r = Rows::new();
+        let mut all = Vec::new();
+        for b in batches {
+            all.extend(b.clone());
+            r.extend(b);
+            let want = oracle(all.clone());
+            assert_eq!(r.len(), want.len());
+            assert_eq!(r.iter().map(<[u32]>::to_vec).collect::<Vec<_>>(), want);
+            assert_eq!(r.clone().into_iter().collect::<Vec<_>>(), want);
+        }
+        for probe in [vec![0, 0, 0], vec![3, 1, 4], vec![4, 4, 4], vec![1, 5]] {
+            assert_eq!(r.contains(&probe), oracle(all.clone()).contains(&probe));
+        }
+        assert_eq!(r.first(), Some(&[0u32, 0, 0][..]));
+    }
+
+    #[test]
+    fn default_empty_and_from_iter_and_borrowed_into_iter() {
+        let empty = Rows::new();
+        assert_eq!(empty.len(), 0);
+        assert!(empty.is_empty());
+        assert!(!empty.contains(&[]));
+        let rows: Rows = vec![vec![5u32], vec![2], vec![5], vec![9]]
+            .into_iter()
+            .collect();
+        assert_eq!(rows.width(), 1);
+        assert_eq!(rows.len(), 3);
+        let via_ref: Vec<Vec<u32>> = (Option::from(&rows)).into_iter().flatten().map(<[u32]>::to_vec).collect();
+        assert_eq!(via_ref, vec![vec![2], vec![5], vec![9]]);
+        assert_eq!(rows.first(), Some(&[2u32][..]));
+    }
+
+    #[test]
+    fn wide_arity_rows_pack_without_per_row_containers() {
+        let w = 12usize;
+        let mk = |seed: u32| (0..w).map(|i| (seed * 31 + i as u32) % 7).collect::<Vec<u32>>();
+        let mut r = Rows::new();
+        for s in (0..80u32).rev() {
+            r.extend(vec![mk(s), mk(s / 3)]);
+        }
+        let mut raw: Vec<Vec<u32>> = (0..80u32).rev().flat_map(|s| vec![mk(s), mk(s / 3)]).collect();
+        raw = oracle(raw);
+        assert_eq!(r.iter().map(<[u32]>::to_vec).collect::<Vec<_>>(), raw);
+        assert_eq!(r.width(), w);
+        for row in &raw {
+            assert!(r.contains(row));
+        }
+    }
+}

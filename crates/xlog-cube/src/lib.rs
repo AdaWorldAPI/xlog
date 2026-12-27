@@ -138,7 +138,7 @@
 //! with only some of its rules applied.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 
 use lance_graph_contract::codebook::Codebook;
@@ -169,6 +169,7 @@ mod lanes;
 mod negation;
 mod sets;
 mod values;
+mod rows;
 
 use lanes::{Labels, Lane, WideId};
 
@@ -474,7 +475,7 @@ enum Demand {
 /// A data relation's identity: its 1-byte index in the program's codebook.
 type Label = u8;
 
-type Rows = BTreeSet<Vec<u32>>;
+use rows::Rows;
 
 /// Which cube relation an atom reads, given the relation and the atom's
 /// position in the body.
@@ -1942,7 +1943,7 @@ impl CubeExecutor {
                 .as_ref()
                 .and_then(|l| l.first())
                 .map_or_else(
-                    || heads.get(head).and_then(|r| r.first()).map(Vec::len),
+                    || heads.get(head).and_then(|r| r.first()).map(|r| r.len()),
                     |r| Some(r.head.len()),
                 )
                 .is_some_and(|w| w > 2);
@@ -3311,8 +3312,8 @@ fn lookup(ids: &Lane<Label, u32>, l: Label) -> Result<u32, Refusal> {
 }
 
 /// Rows read in place.
-fn refs<'a>(rows: impl IntoIterator<Item = &'a Vec<u32>>) -> Vec<&'a [u32]> {
-    rows.into_iter().map(Vec::as_slice).collect()
+fn refs<'a, R: AsRef<[u32]> + 'a>(rows: impl IntoIterator<Item = &'a R>) -> Vec<&'a [u32]> {
+    rows.into_iter().map(AsRef::as_ref).collect()
 }
 
 /// Rows as pairs, when every row has two columns.
