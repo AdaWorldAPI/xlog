@@ -36,11 +36,11 @@
 //! round's new rows (the delta) and every other atom the full relation. The
 //! SCC stops when a round derives nothing new.
 //!
-//! A recursive SCC with one binary member, whose rules flatten to
-//! conjunctive bodies over cube relations, that member, and its wide
-//! members, keeps that member's delta and full relation as presence planes
-//! instead (the `continuation` module; [`Report::continued`] names it): the
-//! recursive rule reads the planes as body operands, so no round decodes a
+//! A recursive SCC whose rules flatten to conjunctive bodies over cube
+//! relations and its binary members, or project two columns of a wide member,
+//! keeps each binary member's delta and full relation as presence planes
+//! instead (the `continuation` module; [`Report::continued`] names them): the
+//! recursive rules read the planes as body operands, so no round decodes a
 //! row or adds a relation, and the members' rows are built once, after the
 //! fixpoint.
 //!
@@ -187,7 +187,7 @@ pub struct Report {
     /// their readers. [`CubeExecutor::relation`] answers `None` for them.
     pub undecoded: Vec<String>,
     /// Recursive SCCs whose state stayed presence between rounds (the
-    /// `continuation` module), by their binary member: no round decoded a
+    /// `continuation` module), by their binary members: no round decoded a
     /// row or added a relation to the cube.
     pub continued: Vec<String>,
 }
@@ -1283,8 +1283,8 @@ impl CubeExecutor {
                     }
                     match self.continuation(&store, &current, scc, &put) {
                         Some(c) => {
-                            continued.push(c.member());
-                            self.run_continuation(&mut store, &current, &c, &mut rounds)
+                            continued.extend(c.members());
+                            self.run_continuation(&mut store, &current, &c, &put, &mut rounds)
                         }
                         None => self.recursive_scc(&mut store, &current, scc, &put, &mut rounds),
                     }

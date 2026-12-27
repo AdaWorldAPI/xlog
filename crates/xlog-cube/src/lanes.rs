@@ -77,6 +77,10 @@ impl<K: Ordinal, T> Lane<K, T> {
         self.slots.get(k.at())?.as_ref()
     }
 
+    pub(crate) fn get_mut(&mut self, k: K) -> Option<&mut T> {
+        self.slots.get_mut(k.at())?.as_mut()
+    }
+
     pub(crate) fn has(&self, k: K) -> bool {
         self.get(k).is_some()
     }
