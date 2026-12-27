@@ -59,7 +59,8 @@ pub mod wcoj_var_ordering;
 
 // Re-export main types
 pub use arithmetic_eval::{
-    compare_arithmetic_values, evaluate_arithmetic_expression, ArithmeticValue,
+    compare_arithmetic_values, evaluate_arithmetic_expression, evaluate_plan_expression,
+    ArithmeticValue,
 };
 pub use ast::{
     AnnotatedDisjunction, Atom, BodyLiteral, Constraint, Directives, EpistemicLiteral,

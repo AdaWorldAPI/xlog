@@ -4,8 +4,9 @@
 //! - `u32`, `u64` and symbols: the id is the number (a `u64` past `u32` is
 //!   refused when it is put).
 //! - `i32`, `f32` and `bool`: the id is the value's bits.
-//! - `i64` and `f64`: the id is the value's rank among the values put. The
-//!   value lane holds the bits at that rank, so a value is read at its id.
+//! - `i64` and `f64`: the id is the value's place in a value lane, which holds
+//!   the bits there, so a value is read at its id. The values put come first,
+//!   in order; a value a rule computes is appended.
 //!
 //! Equal values get equal ids and different values different ones, as XLOG
 //! tells them apart: `-0.0` is not `0.0`, and two NaNs with the same bits are
@@ -79,7 +80,7 @@ pub(crate) fn plain(t: ScalarType) -> bool {
     matches!(t, ScalarType::U32 | ScalarType::U64)
 }
 
-/// The bits of the values that are named by their rank.
+/// The bits of the values that are named by their place.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Values {
     i64s: Vec<u64>,
@@ -102,6 +103,28 @@ impl Values {
             ScalarType::Bool => ArithmeticValue::Bool(id == 1),
             ScalarType::Symbol => ArithmeticValue::Symbol(id),
         })
+    }
+
+    /// The id of a value, which joins the lane when it is new there; `None`
+    /// for a value no id stands for.
+    pub(crate) fn id_of(&mut self, v: &ArithmeticValue) -> Option<u32> {
+        fn place(lane: &mut Vec<u64>, bits: u64) -> Option<u32> {
+            let at = lane.iter().position(|&b| b == bits).unwrap_or(lane.len());
+            if at == lane.len() {
+                lane.push(bits);
+            }
+            u32::try_from(at).ok()
+        }
+        match v {
+            ArithmeticValue::U32(v) | ArithmeticValue::Symbol(v) => Some(*v),
+            ArithmeticValue::U64(v) => u32::try_from(*v).ok(),
+            ArithmeticValue::I32(v) => Some(*v as u32),
+            ArithmeticValue::F32(v) => Some(v.to_bits()),
+            ArithmeticValue::Bool(v) => Some(u32::from(*v)),
+            ArithmeticValue::I64(v) => place(&mut self.i64s, *v as u64),
+            ArithmeticValue::F64(v) => place(&mut self.f64s, v.to_bits()),
+            ArithmeticValue::String(_) => None,
+        }
     }
 }
 
@@ -167,19 +190,8 @@ impl Test {
             (Expr::Const(v), Expr::Column(c)) => (*c, mirrored(*op), v),
             _ => return None,
         };
-        let (v, t) = match v {
-            ConstValue::U32(v) => (ArithmeticValue::U32(*v), ScalarType::U32),
-            ConstValue::U64(v) => (ArithmeticValue::U64(*v), ScalarType::U64),
-            ConstValue::I32(v) => (ArithmeticValue::I32(*v), ScalarType::I32),
-            ConstValue::I64(v) => (ArithmeticValue::I64(*v), ScalarType::I64),
-            ConstValue::F32(v) => (ArithmeticValue::F32(*v), ScalarType::F32),
-            ConstValue::F64(v) => (ArithmeticValue::F64(*v), ScalarType::F64),
-            ConstValue::Bool(v) => (ArithmeticValue::Bool(*v), ScalarType::Bool),
-            ConstValue::Symbol(v) => {
-                let id = symbol::intern(v);
-                (ArithmeticValue::Symbol(id), ScalarType::Symbol)
-            }
-        };
+        let v = ArithmeticValue::from_const(v);
+        let t = v.scalar_type()?;
         Some((c, Self { op, v, t }))
     }
 }

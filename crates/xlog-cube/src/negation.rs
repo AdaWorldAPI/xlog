@@ -26,8 +26,7 @@ use lance_graph_xlog::cube::{Atom, PairAnswer, PresenceAtom, SetExpr};
 use xlog_ir::{JoinType, ProjectExpr, RirNode};
 
 use crate::lanes::{Labels, Lane};
-use crate::{flatten_body, ground, CubeExecutor, Label, Recipe, Refusal, Store, TILE};
-use lance_graph_xlog::cube::CubeRefusal;
+use crate::{computed, flatten_body, ground, CubeExecutor, Label, Recipe, Refusal, Store};
 
 /// A prepared negated atom, over its variables.
 #[derive(Clone)]
@@ -98,21 +97,14 @@ impl CubeExecutor {
     ) -> Result<(), Refusal> {
         let arities = store.arity.clone();
         // A body of another shape is refused, by name, where it is run.
+        let body = &*computed::body(body);
         let Ok(flat) = flatten_body(body, &|rel| arities.get(rel).copied().unwrap_or(2)) else {
             return Ok(());
         };
         if flat.negated.is_empty() || self.rule_set(store, current, members, body).is_some() {
             return Ok(());
         }
-        if store.universe.is_none() {
-            let map = store
-                .table
-                .map(&store.table.seal(), TILE)
-                .map_err(|e| Refusal::Cube(CubeRefusal::Map(e)))?;
-            let ids: Vec<u32> = map.globals().iter().map(|&g| g as u32).collect();
-            let all = store.cube.add_set(&store.table, &ids);
-            store.universe = Some(all.map_err(Refusal::Cube)?);
-        }
+        store.add_universe().map_err(Refusal::Cube)?;
         for (n, columns) in &flat.negated {
             let vars: Vec<usize> = columns.iter().map(|&c| flat.class[c]).collect();
             let diagonal = matches!(vars[..], [a, b] if a == b);

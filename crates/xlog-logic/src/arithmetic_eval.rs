@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use xlog_core::{f32_total_order_key, f64_total_order_key, symbol, Result, ScalarType, XlogError};
-use xlog_ir::ConstValue;
+use xlog_ir::{CompareOp, ConstValue, Expr};
 
 use crate::ast::{ArithExpr, CompOp, Term};
 use crate::lower::term_to_typed_const_value;
@@ -112,16 +112,21 @@ impl ArithmeticValue {
         let value = term_to_typed_const_value(term, expected)?.ok_or_else(|| {
             XlogError::Compilation("Arithmetic requires a bound scalar value".to_string())
         })?;
-        Ok(match value {
-            ConstValue::I32(value) => Self::I32(value),
-            ConstValue::I64(value) => Self::I64(value),
-            ConstValue::U32(value) => Self::U32(value),
-            ConstValue::U64(value) => Self::U64(value),
-            ConstValue::F32(value) => Self::F32(value),
-            ConstValue::F64(value) => Self::F64(value),
-            ConstValue::Bool(value) => Self::Bool(value),
-            ConstValue::Symbol(value) => Self::Symbol(symbol::intern(&value)),
-        })
+        Ok(Self::from_const(&value))
+    }
+
+    /// Convert a constant of a compiled plan into the value it stands for.
+    pub fn from_const(value: &ConstValue) -> Self {
+        match value {
+            ConstValue::I32(value) => Self::I32(*value),
+            ConstValue::I64(value) => Self::I64(*value),
+            ConstValue::U32(value) => Self::U32(*value),
+            ConstValue::U64(value) => Self::U64(*value),
+            ConstValue::F32(value) => Self::F32(*value),
+            ConstValue::F64(value) => Self::F64(*value),
+            ConstValue::Bool(value) => Self::Bool(*value),
+            ConstValue::Symbol(value) => Self::Symbol(symbol::intern(value)),
+        }
     }
 
     fn as_f64(&self) -> Result<f64> {
@@ -335,6 +340,148 @@ pub fn evaluate_arithmetic_expression(
         Ok(result)
     } else {
         Err(evaluation_state_error())
+    }
+}
+
+enum PlanTask<'a> {
+    Expression(&'a Expr),
+    Binary(BinaryOperation),
+    AbsoluteValue,
+    Cast(ScalarType),
+    Compare(CompOp),
+    And(usize),
+    Or(usize),
+    Not,
+    Conditional,
+}
+
+/// Evaluate an expression of a compiled plan over the columns of one row,
+/// without recursive traversal. It has the semantics of
+/// [`evaluate_arithmetic_expression`]; a comparison or a logical connective
+/// yields a boolean. `column` returns the value of a column.
+pub fn evaluate_plan_expression(
+    expression: &Expr,
+    mut column: impl FnMut(usize) -> Result<ArithmeticValue>,
+) -> Result<ArithmeticValue> {
+    let mut tasks = vec![PlanTask::Expression(expression)];
+    let mut values: Vec<ArithmeticValue> = Vec::new();
+    while let Some(task) = tasks.pop() {
+        let value = match task {
+            PlanTask::Expression(expression) => {
+                let (task, operands): (PlanTask<'_>, Vec<&Expr>) = match expression {
+                    Expr::Column(index) => {
+                        values.push(column(*index)?);
+                        continue;
+                    }
+                    Expr::Const(value) => {
+                        values.push(ArithmeticValue::from_const(value));
+                        continue;
+                    }
+                    Expr::Compare { left, op, right } => {
+                        (PlanTask::Compare(comp_op(*op)), vec![left, right])
+                    }
+                    Expr::And(items) => (PlanTask::And(items.len()), items.iter().collect()),
+                    Expr::Or(items) => (PlanTask::Or(items.len()), items.iter().collect()),
+                    Expr::Not(inner) => (PlanTask::Not, vec![inner]),
+                    Expr::Add(l, r) => (PlanTask::Binary(BinaryOperation::Add), vec![l, r]),
+                    Expr::Sub(l, r) => (PlanTask::Binary(BinaryOperation::Subtract), vec![l, r]),
+                    Expr::Mul(l, r) => (PlanTask::Binary(BinaryOperation::Multiply), vec![l, r]),
+                    Expr::Div(l, r) => (PlanTask::Binary(BinaryOperation::Divide), vec![l, r]),
+                    Expr::Mod(l, r) => (PlanTask::Binary(BinaryOperation::Modulo), vec![l, r]),
+                    Expr::Min(l, r) => (PlanTask::Binary(BinaryOperation::Minimum), vec![l, r]),
+                    Expr::Max(l, r) => (PlanTask::Binary(BinaryOperation::Maximum), vec![l, r]),
+                    Expr::Pow(l, r) => (PlanTask::Binary(BinaryOperation::Power), vec![l, r]),
+                    Expr::Abs(inner) => (PlanTask::AbsoluteValue, vec![inner]),
+                    Expr::Cast(inner, target) => (PlanTask::Cast(*target), vec![inner]),
+                    Expr::Conditional {
+                        condition,
+                        then_expr,
+                        else_expr,
+                    } => (PlanTask::Conditional, vec![condition, then_expr, else_expr]),
+                };
+                tasks.push(task);
+                // The last pushed runs first, so the first operand's value is
+                // the lowest on the stack.
+                tasks.extend(operands.into_iter().rev().map(PlanTask::Expression));
+                continue;
+            }
+            PlanTask::Binary(operation) => {
+                let (left, right) = pop_two(&mut values)?;
+                evaluate_binary(operation, left, right)?
+            }
+            PlanTask::AbsoluteValue => {
+                evaluate_abs(values.pop().ok_or_else(evaluation_state_error)?)?
+            }
+            PlanTask::Cast(target) => values
+                .pop()
+                .ok_or_else(evaluation_state_error)?
+                .cast(target)?,
+            PlanTask::Compare(op) => {
+                let (left, right) = pop_two(&mut values)?;
+                ArithmeticValue::Bool(compare_arithmetic_values(&left, op, &right)?)
+            }
+            PlanTask::And(count) => {
+                let mut all = true;
+                for _ in 0..count {
+                    all &= pop_bool(&mut values)?;
+                }
+                ArithmeticValue::Bool(all)
+            }
+            PlanTask::Or(count) => {
+                let mut any = false;
+                for _ in 0..count {
+                    any |= pop_bool(&mut values)?;
+                }
+                ArithmeticValue::Bool(any)
+            }
+            PlanTask::Not => ArithmeticValue::Bool(!pop_bool(&mut values)?),
+            PlanTask::Conditional => {
+                let (then_value, else_value) = pop_two(&mut values)?;
+                let condition = pop_bool(&mut values)?;
+                if then_value.kind() != else_value.kind() {
+                    return Err(XlogError::Compilation(
+                        "Conditional branches require matching scalar types".to_string(),
+                    ));
+                }
+                if condition {
+                    then_value
+                } else {
+                    else_value
+                }
+            }
+        };
+        values.push(value);
+    }
+    let result = values.pop().ok_or_else(evaluation_state_error)?;
+    if values.is_empty() {
+        Ok(result)
+    } else {
+        Err(evaluation_state_error())
+    }
+}
+
+fn comp_op(op: CompareOp) -> CompOp {
+    match op {
+        CompareOp::Eq => CompOp::Eq,
+        CompareOp::Ne => CompOp::Ne,
+        CompareOp::Lt => CompOp::Lt,
+        CompareOp::Le => CompOp::Le,
+        CompareOp::Gt => CompOp::Gt,
+        CompareOp::Ge => CompOp::Ge,
+    }
+}
+
+/// The two topmost values, the lower one first.
+fn pop_two(values: &mut Vec<ArithmeticValue>) -> Result<(ArithmeticValue, ArithmeticValue)> {
+    let right = values.pop().ok_or_else(evaluation_state_error)?;
+    let left = values.pop().ok_or_else(evaluation_state_error)?;
+    Ok((left, right))
+}
+
+fn pop_bool(values: &mut Vec<ArithmeticValue>) -> Result<bool> {
+    match values.pop() {
+        Some(ArithmeticValue::Bool(value)) => Ok(value),
+        _ => Err(evaluation_state_error()),
     }
 }
 
@@ -1029,5 +1176,80 @@ mod tests {
             evaluate(&expression).expect("deep expression result"),
             ArithmeticValue::I64(1_000)
         );
+    }
+
+    #[test]
+    fn plan_expressions_agree_with_the_ast_evaluator() {
+        let values = [
+            ArithmeticValue::I64(-7),
+            ArithmeticValue::I64(0),
+            ArithmeticValue::I64(3),
+            ArithmeticValue::I64(i64::MAX),
+        ];
+        let column = |index: usize| Box::new(Expr::Column(index));
+        let name = |name: &str| Box::new(ArithExpr::Variable(name.to_string()));
+        type Plan = fn(Box<Expr>, Box<Expr>) -> Expr;
+        type Ast = fn(Box<ArithExpr>, Box<ArithExpr>) -> ArithExpr;
+        let operations: [(Plan, Ast); 8] = [
+            (Expr::Add, ArithExpr::Add),
+            (Expr::Sub, ArithExpr::Sub),
+            (Expr::Mul, ArithExpr::Mul),
+            (Expr::Div, ArithExpr::Div),
+            (Expr::Mod, ArithExpr::Mod),
+            (Expr::Min, ArithExpr::Min),
+            (Expr::Max, ArithExpr::Max),
+            (Expr::Pow, ArithExpr::Pow),
+        ];
+        for left in &values {
+            for right in &values {
+                let bindings = HashMap::from([
+                    ("l".to_string(), left.clone()),
+                    ("r".to_string(), right.clone()),
+                ]);
+                let row = [left, right];
+                for (plan, ast) in operations {
+                    let plan = plan(column(0), column(1));
+                    let ast = ast(name("l"), name("r"));
+                    let got = evaluate_plan_expression(&plan, |i| Ok(row[i].clone())).unwrap();
+                    let want = evaluate_arithmetic_expression(&ast, &bindings).unwrap();
+                    assert_eq!(format!("{got:?}"), format!("{want:?}"), "{plan:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plan_expressions_compare_connect_and_choose() {
+        let column = |index: usize| Box::new(Expr::Column(index));
+        let less = Expr::Compare {
+            left: column(0),
+            op: CompareOp::Lt,
+            right: column(1),
+        };
+        let eval = |expression: &Expr, row: [u32; 2]| {
+            evaluate_plan_expression(expression, |i| Ok(ArithmeticValue::U32(row[i]))).unwrap()
+        };
+        assert_eq!(eval(&less, [1, 2]), ArithmeticValue::Bool(true));
+        let not = Expr::Not(Box::new(less.clone()));
+        let truths = |items: [bool; 2]| {
+            items
+                .map(|b| if b { less.clone() } else { not.clone() })
+                .to_vec()
+        };
+        for (a, b) in [(true, true), (true, false), (false, true), (false, false)] {
+            let and = eval(&Expr::And(truths([a, b])), [1, 2]);
+            assert_eq!(and, ArithmeticValue::Bool(a && b));
+            let or = eval(&Expr::Or(truths([a, b])), [1, 2]);
+            assert_eq!(or, ArithmeticValue::Bool(a || b));
+        }
+        let larger = Expr::Conditional {
+            condition: Box::new(less),
+            then_expr: column(1),
+            else_expr: Box::new(Expr::Abs(column(0))),
+        };
+        assert_eq!(eval(&larger, [1, 2]), ArithmeticValue::U32(2));
+        assert_eq!(eval(&larger, [5, 2]), ArithmeticValue::U32(5));
+        let cast = Expr::Cast(column(0), ScalarType::F64);
+        assert_eq!(eval(&cast, [5, 2]), ArithmeticValue::F64(5.0));
     }
 }
