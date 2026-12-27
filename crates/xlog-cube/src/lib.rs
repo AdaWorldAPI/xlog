@@ -138,7 +138,7 @@
 //! with only some of its rules applied.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 
 use lance_graph_contract::codebook::Codebook;
@@ -415,7 +415,7 @@ pub struct CubeExecutor {
     words: Lane<RelId, AlgebraRef>,
     /// Registered binary relations nobody supplied: empty, at intake.
     empty: Labels,
-    out: Lane<Label, Rows>,
+    out: Lane<Label, Vec<Vec<u32>>>,
     /// The column types of relations, by name ([`Self::declare`]).
     declared: Vec<(String, Vec<ScalarType>)>,
     /// The values the ids of the last plan stand for.
@@ -473,8 +473,6 @@ enum Demand {
 
 /// A data relation's identity: its 1-byte index in the program's codebook.
 type Label = u8;
-
-type Rows = BTreeSet<Vec<u32>>;
 
 /// Which cube relation an atom reads, given the relation and the atom's
 /// position in the body.
@@ -1235,7 +1233,7 @@ impl CubeExecutor {
 
     pub fn relation(&self, name: &str) -> Option<Vec<Vec<u32>>> {
         if let Some(rows) = self.vocab.index_of(name).and_then(|l| self.out.get(l)) {
-            return Some(rows.iter().cloned().collect());
+            return Some(rows.to_vec());
         }
         let (_, given) = self.host.iter().find(|(n, _)| n == name)?;
         if let Some(ids) = &given.set {
@@ -1452,7 +1450,7 @@ impl CubeExecutor {
         let mut ran: Vec<Label> = Vec::new();
         let mut refused: Vec<(Label, Refusal)> = Vec::new();
         let mut rounds = 0;
-        let mut produced: Lane<Label, Rows> = Lane::default();
+        let mut produced: Lane<Label, Vec<Vec<u32>>> = Lane::default();
         // Heads whose SCC was refused. Every arity-2 relation has an empty
         // stand-in in the cube, so a reader of a refused head would run over
         // that stand-in and report a wrong answer as ran: refuse it instead.
@@ -1474,14 +1472,14 @@ impl CubeExecutor {
             }
             // Rows a host put for a member of this SCC (facts of a derived
             // predicate) are part of its answer.
-            let put: Lane<Label, Rows> = scc
+            let put: Lane<Label, Vec<Vec<u32>>> = scc
                 .members
                 .iter()
                 .filter_map(|m| {
                     let given = self.given(m);
                     let rows = match (&given.set, &given.wide) {
                         (Some(ids), _) => ids.iter().map(|&i| vec![i]).collect(),
-                        (None, Some((_, rows))) => rows.iter().cloned().collect(),
+                        (None, Some((_, rows))) => rows.to_vec(),
                         (None, None) => pairs_to_rows(given.pairs.as_ref()?).into_iter().collect(),
                     };
                     Some((m, rows))
@@ -1625,6 +1623,7 @@ impl CubeExecutor {
                 Ok(heads) => {
                     ran.extend(scc.rules.iter().map(|(h, _)| *h));
                     for (head, rows) in heads.into_iter() {
+                        let rows = distinct(rows.into_iter());
                         if store.values.has(head) {
                             produced.put(head, rows);
                             continue;
@@ -1874,9 +1873,9 @@ impl CubeExecutor {
         scc: &Scc<'_>,
         undemanded: &Labels,
         undecoded: &mut Labels,
-    ) -> Result<Lane<Label, Rows>, Refusal> {
+    ) -> Result<Lane<Label, Vec<Vec<u32>>>, Refusal> {
         let resolve = |l: Label, _: usize| lookup(current, l);
-        let mut heads: Lane<Label, Rows> = Lane::default();
+        let mut heads: Lane<Label, Vec<Vec<u32>>> = Lane::default();
         let mut recipes: Lane<Label, Option<Vec<Recipe>>> = Lane::default();
         // An undemanded head whose every rule is a binary recipe is never
         // built as rows: it is kept as its recipes.
@@ -1956,20 +1955,27 @@ impl CubeExecutor {
     }
 
     /// Semi-naive evaluation of a recursive SCC (see the module docs).
-    /// Terminates: every row is a pair over the map's ids, and a round that
-    /// adds no row ends the loop.
+    /// Membership of a derived pair is read on coordinate presence planes
+    /// (`delta = new ∧¬ full` via `PairAnswer::andnot_assign`), a unary member
+    /// on set expressions (`SetExpr::and_not` over `set_mask`), and a wide
+    /// member by a linear merge of sorted rows: no key-searched set and no
+    /// sorted list searched by key. `full` rows stay in the host boundary
+    /// buffer only to re-add the round's relations and to download the head.
+    /// Terminates: every row is over the map's ids, and a round that adds no
+    /// row ends the loop. A change of coordinate domain mid-loop surfaces as
+    /// the cube's typed `ForeignAnswer` refusal, never a stale comparison.
     fn recursive_scc(
         &self,
         store: &mut Store,
         outer: &Lane<Label, u32>,
         scc: &Scc<'_>,
-        put: &Lane<Label, Rows>,
+        put: &Lane<Label, Vec<Vec<u32>>>,
         rounds: &mut usize,
-    ) -> Result<Lane<Label, Rows>, Refusal> {
+    ) -> Result<Lane<Label, Vec<Vec<u32>>>, Refusal> {
         // Rows put for a member, and rules reading no SCC member, seed the
         // first delta; the others are recursive, with the positions of their
         // SCC atoms.
-        let mut delta: Lane<Label, Rows> = put.clone();
+        let mut delta: Lane<Label, Vec<Vec<u32>>> = put.clone();
         let mut recursive: Vec<(Label, &RirNode, Vec<usize>)> = Vec::new();
         for (head, body) in &scc.rules {
             let atoms = atoms(&computed::body(body))?
@@ -1988,38 +1994,127 @@ impl CubeExecutor {
             }
         }
 
-        let mut full: Lane<Label, Rows> = scc.members.iter().map(|m| (m, Rows::new())).collect();
+        let unary_members: Labels = scc
+            .members
+            .iter()
+            .filter(|&m| store.columns.get(m) == Some(&1))
+            .collect();
+        let binary_members: Labels = scc
+            .members
+            .iter()
+            .filter(|&m| !store.wide.has(m) && !unary_members.has(m))
+            .collect();
+        let mut full: Lane<Label, Vec<Vec<u32>>> =
+            scc.members.iter().map(|m| (m, Vec::new())).collect();
+        let mut set_exprs: Lane<Label, SetExpr> = Lane::default();
+        for m in scc.members.iter() {
+            if unary_members.has(m) {
+                let empty = store
+                    .cube
+                    .add_set(&store.table, &[])
+                    .map_err(Refusal::Cube)?;
+                set_exprs.put(m, SetExpr::Set(empty));
+            }
+        }
         let mut current = outer.clone();
         loop {
-            // Keep only rows the full relation lacks; fold them in.
+            // Keep only what the member's plane/expression lacks; fold it in.
             let mut delta_ids: Lane<Label, u32> = Lane::default();
             let mut grew = false;
             for m in scc.members.iter() {
-                let all = full.at(m);
-                let new: Rows = delta
-                    .take(m)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|r| !all.contains(r))
-                    .collect();
-                grew |= !new.is_empty();
-                all.extend(new.iter().cloned());
-                // A one-column member is a set, and its atoms read the whole
-                // of it every round.
-                if store.columns.get(m) == Some(&1) {
-                    let ids: Vec<u32> = all.iter().map(|r| r[0]).collect();
-                    let id = store.cube.add_set(&store.table, &ids);
-                    let id = id.map_err(Refusal::Cube)?;
-                    store.exprs.put(m, SetExpr::Set(id));
+                if binary_members.has(m) {
+                    let rows = delta.take(m).unwrap_or_default();
+                    let mut cand = if rows.is_empty() {
+                        store.cube.pair_buffer().map_err(Refusal::CubeBody)?
+                    } else {
+                        let id = store
+                            .add(&refs(&rows))
+                            .map_err(Refusal::Cube)?
+                            .ok_or(Refusal::NotBinary(m))?;
+                        let atom = Atom {
+                            rel: id,
+                            vars: [0, 1],
+                        };
+                        store
+                            .cube
+                            .body_pair(&store.table, &[atom], 2, &[], [0, 1])
+                            .map_err(Refusal::CubeBody)?
+                    };
+                    // Project both planes under this round's frame: a computed
+                    // rule may intern new values and advance the map's issue,
+                    // and coordinates of an older issue are not mixed in.
+                    let all_plane = if full.get(m).expect("full member put above").is_empty() {
+                        store.cube.pair_buffer().map_err(Refusal::CubeBody)?
+                    } else {
+                        let rel = *current.get(m).expect("binary member relation");
+                        let atom = Atom { rel, vars: [0, 1] };
+                        store
+                            .cube
+                            .body_pair(&store.table, &[atom], 2, &[], [0, 1])
+                            .map_err(Refusal::CubeBody)?
+                    };
+                    cand.andnot_assign(&all_plane).map_err(Refusal::CubeBody)?;
+                    grew |= !cand.is_empty();
+                    let new_rows = Self::decode(store, &cand)?;
+                    let all = full.get_mut(m).expect("full member put above");
+                    all.extend(new_rows.iter().cloned());
+                    let add = |store: &mut Store, rows: Vec<&[u32]>| {
+                        store
+                            .add_head(m, &rows)
+                            .map_err(Refusal::Cube)?
+                            .ok_or(Refusal::NotBinary(m))
+                    };
+                    delta_ids.put(m, add(store, refs(&new_rows))?);
+                    current.put(m, add(store, refs(&*all))?);
                     continue;
                 }
+                if unary_members.has(m) {
+                    let rows = delta.take(m).unwrap_or_default();
+                    let ids: Vec<u32> = rows.iter().map(|r| r[0]).collect();
+                    let id = store
+                        .cube
+                        .add_set(&store.table, &ids)
+                        .map_err(Refusal::Cube)?;
+                    let known = set_exprs
+                        .get(m)
+                        .expect("unary expression put above")
+                        .clone();
+                    let new_expr = SetExpr::and_not(SetExpr::Set(id), known);
+                    let mask = store
+                        .cube
+                        .set_mask(&store.table, &new_expr)
+                        .map_err(Refusal::Cube)?;
+                    let new_rows = mask_rows(store, &mask);
+                    grew |= !new_rows.is_empty();
+                    let next = SetExpr::or(
+                        set_exprs
+                            .get(m)
+                            .expect("unary expression put above")
+                            .clone(),
+                        SetExpr::Set(id),
+                    );
+                    set_exprs.put(m, next.clone());
+                    store.exprs.put(m, next);
+                    full.get_mut(m)
+                        .expect("full member put above")
+                        .extend(new_rows);
+                    continue;
+                }
+                // Wide member: candidate rows sorted once, then subtracted
+                // from sorted `all` by one linear merge pass (no key index).
+                let cand = distinct(delta.take(m).unwrap_or_default().into_iter());
+                let all = full.get_mut(m).expect("full member put above");
+                let new_rows = sorted_difference(&cand, all);
+                grew |= !new_rows.is_empty();
+                all.extend(new_rows.iter().cloned());
+                all.sort_unstable();
                 let add = |store: &mut Store, rows: Vec<&[u32]>| {
                     store
                         .add_head(m, &rows)
                         .map_err(Refusal::Cube)?
                         .ok_or(Refusal::NotBinary(m))
                 };
-                delta_ids.put(m, add(store, refs(&new))?);
+                delta_ids.put(m, add(store, refs(&new_rows))?);
                 current.put(m, add(store, refs(&*all))?);
             }
             if !grew {
@@ -2704,17 +2799,17 @@ impl CubeExecutor {
                 None => Ok(Vec::new()),
             };
         }
-        let mut rows = Rows::new();
+        let mut rows = Vec::new();
         for r in rs {
             rows.extend(Self::run_recipe(store, r)?);
         }
-        Ok(rows.into_iter().collect())
+        Ok(distinct(rows.into_iter()))
     }
 
     /// Add a deferred head to the cube as a relation, from its rows.
     fn reingest(
         store: &mut Store,
-        produced: &mut Lane<Label, Rows>,
+        produced: &mut Lane<Label, Vec<Vec<u32>>>,
         undecoded: &mut Labels,
         l: Label,
     ) -> Result<u32, PlanRefusal> {
@@ -2723,7 +2818,7 @@ impl CubeExecutor {
             // Never built: decode it now, from the recipes it was kept as.
             let rows = Self::run_recipes(store, list.as_deref().unwrap_or_default())
                 .map_err(|_| PlanRefusal::Cube(CubeRefusal::UnknownRel(u32::from(l))))?;
-            produced.put(l, rows.into_iter().collect());
+            produced.put(l, rows);
         }
         store
             .add(&refs(produced.get(l).into_iter().flatten()))
@@ -3323,6 +3418,23 @@ fn binary(rows: &[&[u32]]) -> Option<Vec<(u32, u32)>> {
             _ => None,
         })
         .collect()
+}
+
+/// Rows of sorted, deduplicated `a` that are absent from sorted, deduplicated
+/// `b`, by one linear merge pass (no binary search, no key index).
+fn sorted_difference(a: &[Vec<u32>], b: &[Vec<u32>]) -> Vec<Vec<u32>> {
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < a.len() {
+        while j < b.len() && b[j] < a[i] {
+            j += 1;
+        }
+        if j == b.len() || b[j] != a[i] {
+            out.push(a[i].clone());
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Rows in order, each once.
