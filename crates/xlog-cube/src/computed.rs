@@ -274,7 +274,10 @@ impl CubeExecutor {
             other => other,
         };
         let types = self.column_types(store, body);
-        if types.is_empty() {
+        // `Unit` (and a projection to no columns of one) has no columns and
+        // one row of them: a known width of zero, not an unknown body.
+        let nullary = crate::ground::width(body, &|rel| store.arity.get(rel).copied()) == Some(0);
+        if types.is_empty() && !nullary {
             return Err(Refusal::ProjectOver(crate::kind(body)));
         }
         let kept = if std::ptr::eq(body, c.body.as_ref()) {
@@ -284,10 +287,14 @@ impl CubeExecutor {
         };
         let read = c.reads(kept)?;
         let mut columns: Vec<usize> = (0..kept).filter(|&i| read[i]).collect();
-        if columns.is_empty() {
+        if columns.is_empty() && kept > 0 {
             columns.push(0);
         }
-        let rows = self.rule(store, resolve, &keep(body, &columns))?;
+        let rows = if columns.is_empty() {
+            self.rule(store, resolve, body)?
+        } else {
+            self.rule(store, resolve, &keep(body, &columns))?
+        };
         // Per negated atom, the positions whose ids are its rows. It reads
         // complete relations: no position of the body is its own.
         let complete = |l, _| resolve(l, usize::MAX);
