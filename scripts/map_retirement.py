@@ -30,8 +30,9 @@ The comparison works on statements, over the whole repository and not per file,
 so code may move. A statement with a use passes when the base has it, or when it
 is an edit of one that disappeared: no type the old one did not have, in the same
 order, and mostly the same text, in the statement or right around each use. Each
-old statement pays for one new one, so the number of uses cannot rise. A new use that closely resembles one removed in the same change
-passes as an edit; the number still does not rise.
+old statement pays for one new one, so the number of uses cannot rise. A new use
+that closely resembles one removed in the same change passes as an edit; the
+number still does not rise.
 
 Exit 0: no new use. Exit 1: a new use, or the comparison could not be made.
 """
@@ -124,7 +125,8 @@ def module_of(crate):
 
 
 def aliases(parsed):
-    """{name: listed type it stands for}: per file, and exported per crate."""
+    """{name: the listed types in what it stands for}: per file, and exported per
+    crate."""
     local = {p: {} for p in parsed}
     exported = {}
     modules = {module_of(crate_of(p)): crate_of(p) for p in parsed}
@@ -134,7 +136,7 @@ def aliases(parsed):
         changed = False
         for path, s in named:
             crate = crate_of(path)
-            known = {n: n for n in NAMES} | exported.get(crate, {}) | local[path]
+            known = {n: (n,) for n in NAMES} | exported.get(crate, {}) | local[path]
             foreign = {}
             for m in modules.keys() & set(s):
                 if modules[m] != crate:
@@ -142,20 +144,25 @@ def aliases(parsed):
             known = foreign | known
             found = {}
             if is_import(s):
-                for k, t in enumerate(s):
-                    if s[k + 1 : k + 2] == ("as",):
-                        if t in known and s[k + 2] != "_":
-                            found[s[k + 2]] = known[t]
-                    elif t in foreign and s[k - 1] != "as":
+                for at, t in enumerate(s):
+                    if s[at + 1 : at + 2] == ("as",):
+                        if t in known and s[at + 2] != "_":
+                            found[s[at + 2]] = known[t]
+                    elif t in foreign and s[at - 1] != "as":
                         found[t] = foreign[t]
             else:
-                k = s.index("type")
-                stands = [known[t] for t in s[s.index("=") :] if t in known]
-                if stands and k + 1 < len(s):
-                    found[s[k + 1]] = stands[0]
+                at = s.index("type") + 1
+                stands = [k for t in s[s.index("=") :] for k in known.get(t, ())]
+                if stands and at < len(s):
+                    found[s[at]] = tuple(stands[:8])
             public = "pub" in s[: s.index("type") if is_alias(s) else 4]
             for into in [local[path]] + ([exported.setdefault(crate, {})] if public else []):
-                new = {n: t for n, t in found.items() if n not in into and n not in NAMES}
+                # Only longer: a name inside a definition may be resolved later.
+                new = {
+                    n: t
+                    for n, t in found.items()
+                    if len(t) > len(into.get(n, ())) and n not in NAMES
+                }
                 into.update(new)
                 changed = changed or bool(new)
     return local, exported
@@ -163,12 +170,12 @@ def aliases(parsed):
 
 def uses(files):
     """[(path, statement, (type used, ...))] for every statement with a use. An
-    alias is replaced by the type it stands for, so its name does not matter."""
+    alias is replaced by the types it stands for, so its name does not matter."""
     parsed = {p: statements(s) for p, s in files.items()}
     local, exported = aliases(parsed)
     out = []
     for path, stmts in parsed.items():
-        names = {n: n for n in NAMES} | exported.get(crate_of(path), {}) | local[path]
+        names = {n: (n,) for n in NAMES} | exported.get(crate_of(path), {}) | local[path]
         words = {t for s in stmts for t in s}
         for crate, exp in exported.items():
             if module_of(crate) in words:
@@ -177,9 +184,9 @@ def uses(files):
             continue
         for s in stmts:
             if not is_import(s):
-                hit = tuple(names[t] for t in s if t in names)
+                hit = tuple(k for t in s for k in names.get(t, ()))
                 if hit:
-                    out.append((path, tuple(names.get(t, t) for t in s), hit))
+                    out.append((path, tuple(k for t in s for k in names.get(t, (t,))), hit))
     return out
 
 
@@ -317,6 +324,7 @@ def self_test():
         "crates/a/src/s.rs": "fn s() { S { a: HashMap::new(), b: HashMap::new(), "
         "c: HashMap::new(), d: go(9)?.into_iter().collect::<HashSet<Vec<u8>>>(), kept: HashSet::new(), e: HashMap::new() } }",
         "crates/pub/src/lib.rs": "pub type Event = std::collections::BTreeMap<String, i64>;",
+        "crates/f/src/lib.rs": "fn f(e: pub::Event) {}",
         "crates/c/src/lib.rs": "struct Event; fn e(x: Event) {}",
     }
 
@@ -368,6 +376,11 @@ def self_test():
             a, "type Tally = BTreeMap<u32, u64>;\nfn f(m: &BTreeMap<u32, u8>",
             "type Tally = HashMap<u32, u64>;\nfn f(m: &Tally",
         ),
+        "a set nested in an alias in use": {
+            **base,
+            "crates/pub/src/lib.rs": base["crates/pub/src/lib.rs"].replace("i64", "Names")
+            + "type Names = HashSet<i64>;",
+        },
         "after a lifetime and a char": with_(
             b, "fn h() {}", "fn h<'a>(q: &'a str) { let c = '\"'; let s = HashSet::new(); }"
         ),
@@ -408,7 +421,6 @@ def self_test():
         "renamed": with_(a, "let mut seen:", "let mut visited:"),
         "an alias renamed": {
             **base,
-            "crates/a/src/s.rs": base["crates/a/src/s.rs"],
             a: base[a].replace("BTreeMap, HashSet}", "BTreeMap, HashSet as Seen}")
             .replace("HashSet<", "Seen<").replace("HashSet::", "Seen::"),
         },
@@ -416,6 +428,11 @@ def self_test():
             a, "fn g() { let mut seen: HashSet<String>",
             "type Names = HashSet<String>;\nfn g() { let mut seen: Names",
         ),
+        "a name defined for a nested type in use": {
+            **base,
+            a: base[a].replace("m: &BTreeMap<u32, u8>, n: &HashSet<u8>", "m: &Both")
+            + "type Both = BTreeMap<u32, HashSet<u8>>;",
+        },
         "only an import": with_(b, "fn h() {}", "use std::collections::{HashMap, VecDeque};"),
         "an array type edited beside one": with_(
             a, "n: &HashSet<u8>)", "n: &HashSet<u8>, k: [u8; 4])"
