@@ -1,0 +1,35 @@
+name: state-addressing
+
+# State is read by position (ENGINEERING.md, Execution Backends). This job
+# refuses a new BTreeMap, BTreeSet, HashMap or HashSet in Rust source; moved and
+# edited code passes. The script's head lists what replaces them.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: state-addressing-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  no-new-maps:
+    name: no-new-maps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+          # The comparison is with the merge base; a shallow clone has none.
+          fetch-depth: 0
+
+      - name: Test the check itself
+        run: python3 scripts/map_retirement.py --self-test
+
+      - name: Compare with the base branch
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: python3 scripts/map_retirement.py "origin/$BASE"
