@@ -25,10 +25,6 @@ fn run(src: &str, wide: &[u64]) -> (CubeExecutor, Report) {
     (ex, report)
 }
 
-fn head_rows(ex: &CubeExecutor, head: &str) -> Vec<Vec<u32>> {
-    ex.relation(head).unwrap_or_default()
-}
-
 #[test]
 fn a_ground_constraint_over_unit_holds_or_violates_by_its_body() {
     let src = r#"
@@ -43,41 +39,37 @@ fn a_ground_constraint_over_unit_holds_or_violates_by_its_body() {
     "#;
     // wide = {5, 6}, next = {6, 7}: not wide(5) holds, not wide(7) fails,
     // next(7) holds, next(99) fails. A violated constraint has the one row
-    // `[1]`; a constraint that holds derives no row.
+    // `[1]`; a constraint that holds derives no row. All four ran, so
+    // `relation` returns `Some(rows)` (never `None`, which is reserved for
+    // undecoded/refused/absent heads); assert `Some` explicitly so an absent
+    // head could not masquerade as an empty one.
     let (ex, report) = run(src, &[5, 6]);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert_eq!(
-        head_rows(&ex, "__xlog_constraint_0"),
-        Vec::<Vec<u32>>::new()
-    );
-    assert_eq!(head_rows(&ex, "__xlog_constraint_1"), vec![vec![1]]);
-    assert_eq!(head_rows(&ex, "__xlog_constraint_2"), vec![vec![1]]);
-    assert_eq!(
-        head_rows(&ex, "__xlog_constraint_3"),
-        Vec::<Vec<u32>>::new()
-    );
+    assert_eq!(ex.relation("__xlog_constraint_0"), Some(Vec::new()));
+    assert_eq!(ex.relation("__xlog_constraint_1"), Some(vec![vec![1]]));
+    assert_eq!(ex.relation("__xlog_constraint_2"), Some(vec![vec![1]]));
+    assert_eq!(ex.relation("__xlog_constraint_3"), Some(Vec::new()));
 
     // wide empty, next empty: every `not wide` constraint fails and every
     // positive `next` constraint holds.
     let (ex, report) = run(src, &[]);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert_eq!(head_rows(&ex, "__xlog_constraint_0"), vec![vec![1]]);
-    assert_eq!(head_rows(&ex, "__xlog_constraint_1"), vec![vec![1]]);
-    assert_eq!(
-        head_rows(&ex, "__xlog_constraint_2"),
-        Vec::<Vec<u32>>::new()
-    );
-    assert_eq!(
-        head_rows(&ex, "__xlog_constraint_3"),
-        Vec::<Vec<u32>>::new()
-    );
+    assert_eq!(ex.relation("__xlog_constraint_0"), Some(vec![vec![1]]));
+    assert_eq!(ex.relation("__xlog_constraint_1"), Some(vec![vec![1]]));
+    assert_eq!(ex.relation("__xlog_constraint_2"), Some(Vec::new()));
+    assert_eq!(ex.relation("__xlog_constraint_3"), Some(Vec::new()));
+    // Contrast: a constraint name outside the program is genuinely `None`.
+    assert_eq!(ex.relation("__xlog_constraint_99"), None);
 }
 
 #[test]
 fn an_ilp_tensor_join_without_a_mask_derives_an_empty_head() {
     // `b1(1, 2), b2(2, 3)` would join to (1, 3) if the tensor join had a mask
     // and its body ran; with no mask XLOG's executor is a no-op and the head
-    // is empty, whatever `rel_index` lists.
+    // is empty, whatever `rel_index` lists. This expectation holds ONLY
+    // under the no-mask invariant (xlog-cube registers no ILP masks); if mask
+    // registration is introduced later, a masked join must no longer take
+    // the empty-head path.
     let src = r#"
         b1(1, 2).
         b2(2, 3).
@@ -94,7 +86,7 @@ fn an_ilp_tensor_join_without_a_mask_derives_an_empty_head() {
     let report = ex.execute_plan(&plan).expect("plan");
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert!(report.ran.contains(&"reach".to_string()), "{report:?}");
-    assert_eq!(head_rows(&ex, "reach"), Vec::<Vec<u32>>::new());
+    assert_eq!(ex.relation("reach"), Some(Vec::new()));
 }
 
 #[test]
