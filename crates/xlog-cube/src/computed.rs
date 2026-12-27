@@ -194,8 +194,10 @@ impl Computed<'_> {
                 Layer::Absent(_, c) => *read.get_mut(*c).ok_or(Refusal::OutputColumn)? = true,
                 Layer::Project(columns) => {
                     let mut under = vec![false; below];
-                    for (c, _) in columns.iter().zip(&read).filter(|(_, &r)| r) {
+                    // A computed column runs whether it is read or not.
+                    for (c, &read) in columns.iter().zip(&read) {
                         match c {
+                            ProjectExpr::Column(_) if !read => {}
                             ProjectExpr::Column(c) => {
                                 *under.get_mut(*c).ok_or(Refusal::OutputColumn)? = true;
                             }
