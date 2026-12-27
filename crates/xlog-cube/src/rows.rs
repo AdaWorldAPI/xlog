@@ -16,6 +16,7 @@
 
 /// A set of equal-width rows stored in a contiguous, lexicographically sorted
 /// and deduplicated `u32` buffer.
+#[derive(Default)]
 pub(crate) struct Rows {
     width: usize,
     buf: Vec<u32>,
@@ -30,17 +31,12 @@ impl Rows {
         Self::default()
     }
 
-    pub(crate) fn width(&self) -> usize {
-        self.width
-    }
-
     /// Number of distinct rows currently held.
     pub(crate) fn len(&self) -> usize {
-        if self.width != 0 {
-            self.buf.len() / self.width
-        } else {
-            usize::from(self.unit)
-        }
+        self.buf
+            .len()
+            .checked_div(self.width)
+            .unwrap_or(usize::from(self.unit))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -82,8 +78,12 @@ impl Rows {
         let w = self.width;
         self.buf
             .chunks_exact(w.max(1))
-            .take(if w == 0 { 0 } else { self.buf.len() / w })
-            .chain(if self.width == 0 && self.unit { Some(&self.buf[..0]) } else { None })
+            .take(self.buf.len().checked_div(w).unwrap_or(0))
+            .chain(if self.width == 0 && self.unit {
+                Some(&self.buf[..0])
+            } else {
+                None
+            })
     }
 
     /// Adds a batch of rows (each an owned tuple, already produced by a rule or
@@ -117,28 +117,20 @@ impl Rows {
             return;
         }
         let mut order: Vec<usize> = (0..n).collect();
-        order.sort_unstable_by(|&a, &b| self.buf[a * w..(a + 1) * w].cmp(&self.buf[b * w..(b + 1) * w]));
+        order.sort_unstable_by(|&a, &b| {
+            self.buf[a * w..(a + 1) * w].cmp(&self.buf[b * w..(b + 1) * w])
+        });
         self.scratch.clear();
         let mut last: Option<usize> = None;
         for &i in &order {
             if last.is_some_and(|p| self.buf[p * w..(p + 1) * w] == self.buf[i * w..(i + 1) * w]) {
                 continue;
             }
-            self.scratch.extend_from_slice(&self.buf[i * w..(i + 1) * w]);
+            self.scratch
+                .extend_from_slice(&self.buf[i * w..(i + 1) * w]);
             last = Some(i);
         }
         std::mem::swap(&mut self.buf, &mut self.scratch);
-    }
-}
-
-impl Default for Rows {
-    fn default() -> Self {
-        Self {
-            width: 0,
-            buf: Vec::new(),
-            unit: false,
-            scratch: Vec::new(),
-        }
     }
 }
 
@@ -189,7 +181,12 @@ impl IntoIterator for Rows {
 
     fn into_iter(self) -> Self::IntoIter {
         if self.width == 0 {
-            return if self.unit { vec![Vec::new()] } else { Vec::new() }.into_iter();
+            return if self.unit {
+                vec![Vec::new()]
+            } else {
+                Vec::new()
+            }
+            .into_iter();
         }
         self.buf
             .chunks_exact(self.width)
@@ -245,13 +242,19 @@ mod tests {
         assert!(arity0.contains(&[]));
         assert_eq!(arity0.first(), Some(&[][..]));
         assert_eq!(arity0.iter().count(), 1);
-        assert_eq!(arity0.into_iter().collect::<Vec<_>>(), vec![Vec::<u32>::new()]);
+        assert_eq!(
+            arity0.into_iter().collect::<Vec<_>>(),
+            vec![Vec::<u32>::new()]
+        );
         let rows: Rows = vec![vec![5u32], vec![2], vec![5], vec![9]]
             .into_iter()
             .collect();
-        assert_eq!(rows.width(), 1);
         assert_eq!(rows.len(), 3);
-        let via_ref: Vec<Vec<u32>> = (Option::from(&rows)).into_iter().flatten().map(<[u32]>::to_vec).collect();
+        let via_ref: Vec<Vec<u32>> = (Option::from(&rows))
+            .into_iter()
+            .flatten()
+            .map(<[u32]>::to_vec)
+            .collect();
         assert_eq!(via_ref, vec![vec![2], vec![5], vec![9]]);
         assert_eq!(rows.first(), Some(&[2u32][..]));
     }
@@ -259,15 +262,21 @@ mod tests {
     #[test]
     fn wide_arity_rows_pack_without_per_row_containers() {
         let w = 12usize;
-        let mk = |seed: u32| (0..w).map(|i| (seed * 31 + i as u32) % 7).collect::<Vec<u32>>();
+        let mk = |seed: u32| {
+            (0..w)
+                .map(|i| (seed * 31 + i as u32) % 7)
+                .collect::<Vec<u32>>()
+        };
         let mut r = Rows::new();
         for s in (0..80u32).rev() {
             r.extend(vec![mk(s), mk(s / 3)]);
         }
-        let mut raw: Vec<Vec<u32>> = (0..80u32).rev().flat_map(|s| vec![mk(s), mk(s / 3)]).collect();
+        let mut raw: Vec<Vec<u32>> = (0..80u32)
+            .rev()
+            .flat_map(|s| vec![mk(s), mk(s / 3)])
+            .collect();
         raw = oracle(raw);
         assert_eq!(r.iter().map(<[u32]>::to_vec).collect::<Vec<_>>(), raw);
-        assert_eq!(r.width(), w);
         for row in &raw {
             assert!(r.contains(row));
         }

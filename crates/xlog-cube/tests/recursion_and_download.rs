@@ -27,7 +27,10 @@ fn sorted(mut rows: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
 }
 
 fn got(ex: &CubeExecutor, name: &str) -> Vec<Vec<u32>> {
-    sorted(ex.relation(name).unwrap_or_else(|| panic!("demanded head {name} must decode to Some")))
+    sorted(
+        ex.relation(name)
+            .unwrap_or_else(|| panic!("demanded head {name} must decode to Some")),
+    )
 }
 
 /// FAILS IF: a mutually recursive SCC with no external support invents rows.
@@ -40,7 +43,10 @@ fn a_pure_cycle_without_external_support_derives_nothing() {
     "#;
     let (ex, r) = exec(src, &[], &["a", "b"]);
     assert!(r.refused.is_empty(), "{:?}", r.refused);
-    assert_eq!(r.rounds, 0, "no new-row round is causally supported without a seed");
+    assert_eq!(
+        r.rounds, 0,
+        "no new-row round is causally supported without a seed"
+    );
     assert_eq!(got(&ex, "a"), Vec::<Vec<u32>>::new());
     assert_eq!(got(&ex, "b"), Vec::<Vec<u32>>::new());
 }
@@ -70,15 +76,22 @@ fn download_rows_match_an_independent_vec_reachability_oracle() {
         a(X, Z) :- a(X, Y), e(Y, Z).
     "#;
     // Disconnected component {8,9} has its own closed cycle in `e` but no seed.
-    let e: Vec<(u32, u32)> = vec![(1, 1), (1, 2), (1, 3), (2, 4), (3, 4), (4, 5), (8, 9), (9, 8)];
+    let e: Vec<(u32, u32)> = vec![
+        (1, 1),
+        (1, 2),
+        (1, 3),
+        (2, 4),
+        (3, 4),
+        (4, 5),
+        (8, 9),
+        (9, 8),
+    ];
     let seed = vec![(1, 1)];
 
     // Independent Vec-only fixpoint over pairs (position-free reference).
     let mut pairs: Vec<(u32, u32)> = seed.clone();
     loop {
         let before = pairs.len();
-        for &(x, y) in &seed {
-            }
         let snapshot = pairs.clone();
         for &(x, y) in &snapshot {
             for &(ey, z) in &e {
@@ -93,7 +106,16 @@ fn download_rows_match_an_independent_vec_reachability_oracle() {
     }
     let want = sorted(pairs.into_iter().map(|(x, y)| vec![x, y]).collect());
 
-    let (ex, r) = exec(src, &seed, &["a"]);
+    let mut c = Compiler::new();
+    let plan = c.compile(src).expect("compile");
+    let mut ex = CubeExecutor::new();
+    for (name, id) in c.rel_ids() {
+        ex.register_relation(*id, name);
+    }
+    ex.put_relation("s", &seed);
+    ex.put_relation("e", &e);
+    ex.demand(&["a"]);
+    let r = ex.execute_plan(&plan).expect("plan");
     assert!(r.refused.is_empty(), "{:?}", r.refused);
     assert_eq!(got(&ex, "a"), want);
     assert!(!got(&ex, "a").iter().any(|row| row[1] == 8 || row[1] == 9));

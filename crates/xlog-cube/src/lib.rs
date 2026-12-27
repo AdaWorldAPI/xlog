@@ -167,9 +167,9 @@ mod count;
 mod ground;
 mod lanes;
 mod negation;
+mod rows;
 mod sets;
 mod values;
-mod rows;
 
 use lanes::{Labels, Lane, WideId};
 
@@ -3312,7 +3312,9 @@ fn lookup(ids: &Lane<Label, u32>, l: Label) -> Result<u32, Refusal> {
 }
 
 /// Rows read in place.
-fn refs<'a, R: AsRef<[u32]> + ?Sized + 'a>(rows: impl IntoIterator<Item = &'a R>) -> Vec<&'a [u32]> {
+fn refs<'a, R: AsRef<[u32]> + ?Sized + 'a>(
+    rows: impl IntoIterator<Item = &'a R>,
+) -> Vec<&'a [u32]> {
     rows.into_iter().map(AsRef::as_ref).collect()
 }
 
