@@ -1,0 +1,173 @@
+is_coll	90301598	3
+is_coll	136020051	3
+is_coll	355448497	4
+is_coll	382696131	2
+is_coll	519304458	3
+is_coll	528249756	4
+is_coll	536707810	4
+is_coll	575717791	1
+is_coll	587204910	2
+is_coll	600993818	1
+is_coll	637992730	2
+is_coll	706760368	4
+binding_coll	28210818	3
+binding_coll	51308855	4
+binding_coll	133622749	2
+binding_coll	171409121	2
+binding_coll	373443078	2
+binding_coll	393793991	4
+binding_coll	459604880	1
+binding_coll	525336602	2
+binding_coll	535569317	2
+binding_coll	544239447	3
+binding_coll	565433758	2
+binding_coll	566353312	2
+binding_coll	635266914	4
+binding_coll	656756376	2
+binding_coll	690384383	2
+binding_coll	691643609	2
+binding_coll	742155403	1
+binding_coll	754762457	3
+binding_coll	801095028	2
+binding_coll	828546782	2
+binding_coll_canon	28210818	3
+binding_coll_canon	51308855	4
+binding_coll_canon	133622749	2
+binding_coll_canon	171409121	2
+binding_coll_canon	373443078	2
+binding_coll_canon	393793991	4
+binding_coll_canon	459604880	1
+binding_coll_canon	525336602	2
+binding_coll_canon	535569317	2
+binding_coll_canon	544239447	3
+binding_coll_canon	565433758	2
+binding_coll_canon	566353312	2
+binding_coll_canon	635266914	4
+binding_coll_canon	656756376	2
+binding_coll_canon	690384383	2
+binding_coll_canon	691643609	2
+binding_coll_canon	742155403	1
+binding_coll_canon	754762457	3
+binding_coll_canon	801095028	2
+binding_coll_canon	828546782	2
+static_coll_site	13866467	2
+static_coll_site	46829821	3
+static_coll_site	57600163	4
+static_coll_site	98581654	2
+static_coll_site	141807305	2
+static_coll_site	179841819	2
+static_coll_site	180767406	4
+static_coll_site	250874687	2
+static_coll_site	251454268	4
+static_coll_site	302796314	2
+static_coll_site	323856837	2
+static_coll_site	369183093	2
+static_coll_site	489665453	2
+static_coll_site	519822951	2
+static_coll_site	535698364	3
+static_coll_site	577132681	2
+static_coll_site	626782731	2
+static_coll_site	780733464	1
+static_coll_site	796660906	3
+static_coll_site	813808106	2
+static_coll_site	868007149	2
+static_coll_site	880861653	2
+static_coll_site	925224206	3
+static_coll_site	931819678	2
+static_coll_site	935911851	1
+static_coll_site	942417765	3
+static_coll_site	951751870	4
+static_coll_site	975266723	2
+static_coll_site	982588154	3
+static_coll_site	985308740	1
+mut_static_coll_site	13866467	2
+mut_static_coll_site	179841819	2
+mut_static_coll_site	251454268	4
+mut_static_coll_site	369183093	2
+mut_static_coll_site	535698364	3
+mut_static_coll_site	626782731	2
+mut_static_coll_site	813808106	2
+mut_static_coll_site	868007149	2
+mut_static_coll_site	880861653	2
+mut_static_coll_site	931819678	2
+mut_static_coll_site	935911851	1
+mut_static_coll_site	942417765	3
+mut_static_coll_site	975266723	2
+mut_static_coll_site	982588154	3
+site_prod_coll	13866467	2
+site_prod_coll	46829821	3
+site_prod_coll	57600163	4
+site_prod_coll	141807305	2
+site_prod_coll	180767406	4
+site_prod_coll	250874687	2
+site_prod_coll	251454268	4
+site_prod_coll	302796314	2
+site_prod_coll	369183093	2
+site_prod_coll	489665453	2
+site_prod_coll	535698364	3
+site_prod_coll	577132681	2
+site_prod_coll	780733464	1
+site_prod_coll	796660906	3
+site_prod_coll	813808106	2
+site_prod_coll	868007149	2
+site_prod_coll	880861653	2
+site_prod_coll	925224206	3
+site_prod_coll	935911851	1
+site_prod_coll	942417765	3
+site_prod_coll	951751870	4
+site_prod_coll	975266723	2
+site_prod_coll	982588154	3
+site_test_coll	98581654	2
+site_test_coll	179841819	2
+site_test_coll	323856837	2
+site_test_coll	519822951	2
+site_test_coll	626782731	2
+site_test_coll	931819678	2
+site_test_coll	985308740	1
+mut_site_prod_coll	13866467	2
+mut_site_prod_coll	251454268	4
+mut_site_prod_coll	369183093	2
+mut_site_prod_coll	535698364	3
+mut_site_prod_coll	813808106	2
+mut_site_prod_coll	868007149	2
+mut_site_prod_coll	880861653	2
+mut_site_prod_coll	935911851	1
+mut_site_prod_coll	942417765	3
+mut_site_prod_coll	975266723	2
+mut_site_prod_coll	982588154	3
+reaches	2055178
+reaches	134085447
+reaches	149271281
+reaches	282481542
+reaches	282705386
+reaches	412054677
+reaches	437907196
+reaches	510273054
+reaches	521821271
+reaches	532616075
+reaches	541504653
+reaches	597614041
+reaches	791387676
+reaches	836123937
+reaches	968096835
+reaches	997698473
+site_reach_coll	13866467	2
+site_reach_coll	46829821	3
+site_reach_coll	57600163	4
+site_reach_coll	141807305	2
+site_reach_coll	180767406	4
+site_reach_coll	251454268	4
+site_reach_coll	302796314	2
+site_reach_coll	369183093	2
+site_reach_coll	489665453	2
+site_reach_coll	535698364	3
+site_reach_coll	577132681	2
+site_reach_coll	780733464	1
+site_reach_coll	796660906	3
+site_reach_coll	813808106	2
+site_reach_coll	925224206	3
+site_reach_coll	935911851	1
+site_reach_coll	942417765	3
+site_reach_coll	951751870	4
+site_reach_coll	975266723	2
+site_reach_coll	982588154	3

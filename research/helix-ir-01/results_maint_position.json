@@ -1,0 +1,78 @@
+[
+  {
+    "version": 0,
+    "name": "v0 baseline"
+  },
+  {
+    "version": 1,
+    "name": "M1 add alias",
+    "edb_added": 195,
+    "edb_removed": 194,
+    "site_prod_coll_sym_diff": 34,
+    "site_prod_coll_size": 26
+  },
+  {
+    "version": 2,
+    "name": "M2 remove alias",
+    "edb_added": 194,
+    "edb_removed": 195,
+    "site_prod_coll_sym_diff": 34,
+    "site_prod_coll_size": 26
+  },
+  {
+    "version": 3,
+    "name": "M3 change receiver type",
+    "edb_added": 6,
+    "edb_removed": 4,
+    "site_prod_coll_sym_diff": 2,
+    "site_prod_coll_size": 24
+  },
+  {
+    "version": 4,
+    "name": "M4 move collection alias into private inline module",
+    "edb_added": 196,
+    "edb_removed": 196,
+    "site_prod_coll_sym_diff": 32,
+    "site_prod_coll_size": 24
+  },
+  {
+    "version": 5,
+    "name": "M5 change method invocation",
+    "edb_added": 2,
+    "edb_removed": 2,
+    "site_prod_coll_sym_diff": 1,
+    "site_prod_coll_size": 23
+  },
+  {
+    "version": 6,
+    "name": "M6 introduce production execution path",
+    "edb_added": 195,
+    "edb_removed": 194,
+    "site_prod_coll_sym_diff": 34,
+    "site_prod_coll_size": 23
+  },
+  {
+    "version": 7,
+    "name": "M7 remove that production execution path",
+    "edb_added": 194,
+    "edb_removed": 195,
+    "site_prod_coll_sym_diff": 34,
+    "site_prod_coll_size": 23
+  },
+  {
+    "version": 8,
+    "name": "M8 oracle test -> prod",
+    "edb_added": 5,
+    "edb_removed": 5,
+    "site_prod_coll_sym_diff": 1,
+    "site_prod_coll_size": 24
+  },
+  {
+    "version": 9,
+    "name": "M9 oracle prod -> test",
+    "edb_added": 5,
+    "edb_removed": 5,
+    "site_prod_coll_sym_diff": 1,
+    "site_prod_coll_size": 23
+  }
+]

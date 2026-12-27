@@ -1,0 +1,23 @@
+{
+  "steps": 100,
+  "seed": 20261227,
+  "parity_mismatches": 0,
+  "mean_instantiation_ratio": 0.0275950806993177,
+  "naive_count_dred_cycle_demo": {
+    "scenario": "remove root_item(1) (retracting reaches(1)); retain call_edge (1->2),(2->3),(3->2) so reaches(2) has derivations via I=1 and I=3 in the closed state",
+    "initial_counts": {
+      "reaches(2)": 2,
+      "reaches(3)": 1
+    },
+    "naive_count_dred_remaining_live": [
+      2,
+      3
+    ],
+    "exact_fixpoint_live": [],
+    "stale_tuples": [
+      2,
+      3
+    ],
+    "mismatch": true
+  }
+}
