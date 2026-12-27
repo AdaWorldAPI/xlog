@@ -336,8 +336,8 @@ fn a_full_map() {
     }
 }
 
-/// What needs the columns' types is refused by name, never answered: an id
-/// orders as its value only when the column holds plain numbers.
+/// What needs the columns' types is refused by name when they are not known:
+/// an id orders as its value only when the column holds plain numbers.
 #[test]
 fn an_order_that_needs_a_type_is_refused() {
     let facts = facts(1);
@@ -361,10 +361,9 @@ fn an_order_that_needs_a_type_is_refused() {
         let [(_, why)] = &report.refused[..] else {
             panic!("{src}: {:?}", report.refused);
         };
-        assert!(
-            why.to_string().starts_with("filter other than"),
-            "{src}: {why}"
-        );
+        let why = why.to_string();
+        let named = ["was put as plain ids", "types are undeclared or differ"];
+        assert!(named.iter().any(|n| why.ends_with(n)), "{src}: {why}");
     }
 }
 
@@ -384,19 +383,21 @@ fn a_column_the_atom_does_not_have_is_refused() {
         }
     }
     let facts = facts(1);
-    let mut c = Compiler::new();
-    let src = "pred e(u32, u32). q(X, Y) :- e(X, Y), X < 5.";
-    let mut plan = c.compile(src).expect("compile");
-    let mut ex = CubeExecutor::new();
-    for (name, id) in c.rel_ids() {
-        ex.register_relation(*id, name);
+    for filter in ["X < 5", "X < Y"] {
+        let src = &format!("pred e(u32, u32). q(X, Y) :- e(X, Y), {filter}.");
+        let mut c = Compiler::new();
+        let mut plan = c.compile(src).expect("compile");
+        let mut ex = CubeExecutor::new();
+        for (name, id) in c.rel_ids() {
+            ex.register_relation(*id, name);
+        }
+        ex.put_relation("e", &facts.e);
+        let rules = plan.rules_by_scc.iter_mut().flatten();
+        rules.for_each(|rule| shift(&mut rule.body));
+        let report = ex.execute_plan(&plan).expect("plan");
+        let [(_, why)] = &report.refused[..] else {
+            panic!("{:?}", report.refused);
+        };
+        assert!(why.to_string().starts_with("filter column"), "{why}");
     }
-    ex.put_relation("e", &facts.e);
-    let rules = plan.rules_by_scc.iter_mut().flatten();
-    rules.for_each(|rule| shift(&mut rule.body));
-    let report = ex.execute_plan(&plan).expect("plan");
-    let [(_, why)] = &report.refused[..] else {
-        panic!("{:?}", report.refused);
-    };
-    assert!(why.to_string().starts_with("filter column"), "{why}");
 }

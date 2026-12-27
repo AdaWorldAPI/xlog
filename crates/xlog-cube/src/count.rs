@@ -128,7 +128,10 @@ fn copied(n: &RirNode) -> Option<(xlog_core::RelId, Conjuncts, Option<Vec<usize>
     match inner {
         RirNode::Scan { rel } => Some((*rel, Conjuncts::default(), columns)),
         RirNode::Filter { input, predicate } => match input.as_ref() {
-            RirNode::Scan { rel } => Some((*rel, Conjuncts::of(predicate).ok()?, columns)),
+            RirNode::Scan { rel } => {
+                let keep = Conjuncts::of(predicate).ok()?;
+                keep.plain().then_some((*rel, keep, columns))
+            }
             _ => None,
         },
         _ => None,

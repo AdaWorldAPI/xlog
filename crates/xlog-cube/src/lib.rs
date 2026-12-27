@@ -70,10 +70,11 @@
 //! the body's eight variables, and a joined relation may have at most as many
 //! rows as the tile has positions (256); past either limit the rule is
 //! refused. A filter may be any conjunction of `col == col`, `col != col` and
-//! comparisons of a column with a `u32` or `u64` constant. A comparison is
-//! made once per id of the map and restricts its variable to the set of ids
-//! that pass; the joined rows are never compared. A constant of another type,
-//! and an order between two columns, need the columns' types and are refused.
+//! comparisons of a column with a constant or of two columns. A comparison is
+//! made once per id of the map (or pair of ids) and becomes a set that
+//! restricts the variable (or a pair relation the body joins); the joined
+//! rows are never compared. What an id means to a comparison is its column's
+//! type (the `values` module).
 //!
 //! A body may hold negated atoms over relations of earlier components, with
 //! at most two free variables each (the `negation` module). A negated member
@@ -137,14 +138,17 @@ use lance_graph_xlog::cube::{
     View, MAX_BODY_VARS,
 };
 use lance_graph_xlog::lens::word_of;
-use xlog_core::{AggOp, RelId};
+use xlog_core::{AggOp, RelId, ScalarType};
 use xlog_ir::{
     CompareOp, CompiledRule, ConstValue, ExecutionPlan, Expr, JoinType, ProjectExpr, RirNode,
 };
-use xlog_logic::{MagicSetReport, MagicSetRewrite, MagicSetStatus};
+use xlog_logic::ast::CompOp;
+use xlog_logic::{ArithmeticValue, MagicSetReport, MagicSetRewrite, MagicSetStatus};
 
 use ground::Grounded;
 use negation::{Negated, Without};
+pub use values::ValueRefusal;
+use values::{Order, Test, Typed, Values};
 
 mod continuation;
 mod count;
@@ -152,6 +156,7 @@ mod ground;
 mod lanes;
 mod negation;
 mod sets;
+mod values;
 
 use lanes::{Labels, Lane, WideId};
 
@@ -266,6 +271,11 @@ pub enum Refusal {
     /// The rule joins or computes on a relation holding counts, which are
     /// numbers and not ids of the cube.
     ReadsValue(Label),
+    /// A comparison of values of this type, while a relation that may hold
+    /// some was put as plain ids.
+    Untyped(ScalarType, String),
+    /// An order between two columns whose types are not declared, or differ.
+    ColumnTypes,
     /// The cube refused the body.
     CubeBody(BodyRefusal),
 }
@@ -301,10 +311,15 @@ impl fmt::Display for Refusal {
             Refusal::ReadsRefused(l) => write!(f, "reads refused relation (label {l})"),
             Refusal::Deferred(l, why) => write!(f, "label {l} must be a relation: {why}"),
             Refusal::Unfold(why) => write!(f, "substitution refused: {why}"),
-            Refusal::JoinFilter => write!(
-                f,
-                "filter other than `col == col`, `col != col` and a column against a u32 constant"
-            ),
+            Refusal::JoinFilter => {
+                write!(f, "filter that is no comparison of columns and constants")
+            }
+            Refusal::Untyped(t, name) => {
+                write!(f, "compares {t:?} values, and {name} was put as plain ids")
+            }
+            Refusal::ColumnTypes => {
+                write!(f, "orders two columns whose types are undeclared or differ")
+            }
             Refusal::NoRecipe(l) => write!(f, "wide relation (label {l}) has no recipe"),
             Refusal::NegatedMember(l) => {
                 write!(f, "negates label {l}, a member of its own recursive SCC")
@@ -374,6 +389,12 @@ pub struct CubeExecutor {
     /// Registered binary relations nobody supplied: empty, at intake.
     empty: Labels,
     out: Lane<Label, Rows>,
+    /// The column types of relations, by name ([`Self::declare`]).
+    declared: Vec<(String, Vec<ScalarType>)>,
+    /// The values the ids of the last plan stand for.
+    read: Values,
+    /// The plan's own seeds that hold unsigned numbers only.
+    seeds: Vec<String>,
     /// Which heads to decode ([`Self::demand`], [`Self::demand_queries`]).
     demand: Demand,
 }
@@ -390,6 +411,9 @@ struct Given {
     wide: Option<(usize, Vec<Vec<u32>>)>,
     /// No column ([`CubeExecutor::put_truth`]).
     truth: Option<bool>,
+    /// Typed rows ([`CubeExecutor::put_values`]), which fill one of the
+    /// others when a plan runs.
+    typed: Option<Typed>,
 }
 
 /// A relation the host put nothing for.
@@ -398,6 +422,7 @@ static NOT_GIVEN: Given = Given {
     set: None,
     wide: None,
     truth: None,
+    typed: None,
 };
 
 /// Which heads [`CubeExecutor::execute_plan`] decodes.
@@ -444,6 +469,8 @@ struct Flat {
     constants: Vec<(usize, u32)>,
     /// Columns compared with a constant.
     tests: Vec<(usize, Test)>,
+    /// Columns ordered against each other.
+    orders: Vec<Order>,
     /// The joined-row columns the body keeps.
     columns: Vec<usize>,
     /// The negated atoms: the relation, and the joined-row columns that are
@@ -503,8 +530,15 @@ struct Store {
     singletons: Lane<u8, u32>,
     /// The lowest ids of the map as a set, by how many they are: the ids below
     /// a bound some filter compares with, the ids up to one, and all of them.
-    lowest: Lane<u16, u32>,
-    /// The empty set, which a constant that is no id of the map stands for.
+    /// One lane per type.
+    lowest: [Lane<u16, u32>; values::TYPES],
+    /// Per type some rule orders two columns of: the pairs of ids whose
+    /// values are in order, strictly and not.
+    ordered: [Option<[u32; 2]>; values::TYPES],
+    /// The values the ids stand for.
+    read: Values,
+    /// The empty set: what a constant that is no id of the map stands for, and
+    /// the values that differ from themselves.
     nothing: Option<u32>,
     /// The negated atoms prepared so far, by [`negation::key`].
     negated: HashMap<(String, bool), Negated>,
@@ -578,8 +612,15 @@ impl Store {
                 let set = self.cube.add_set(&self.table, &[v])?;
                 self.singletons.put(at, set);
             }
-            None if self.nothing.is_some() => {}
-            None => self.nothing = Some(self.cube.add_set(&self.table, &[])?),
+            None => self.add_nothing()?,
+        }
+        Ok(())
+    }
+
+    /// Hold the empty set.
+    fn add_nothing(&mut self) -> Result<(), CubeRefusal> {
+        if self.nothing.is_none() {
+            self.nothing = Some(self.cube.add_set(&self.table, &[])?);
         }
         Ok(())
     }
@@ -592,50 +633,54 @@ impl Store {
         }
     }
 
-    /// How many ids of the map are below `v`, up to `v`, and there are.
-    fn cuts(&self, v: u64) -> Result<[u16; 3], CubeRefusal> {
+    /// The ids of the map that stand for a value of type `t`, with it.
+    fn readings(&self, t: ScalarType) -> Result<Vec<(u32, ArithmeticValue)>, CubeRefusal> {
         let map = self
             .table
             .map(&self.table.seal(), TILE)
             .map_err(CubeRefusal::Map)?;
-        let mut cuts = [0; 3];
-        for &id in map.globals() {
-            cuts[0] += u16::from(id < v);
-            cuts[1] += u16::from(id <= v);
-            cuts[2] += 1;
+        let ids = map.globals().iter().map(|&g| g as u32);
+        Ok(ids
+            .filter_map(|id| Some((id, self.read.read(id, t)?)))
+            .collect())
+    }
+
+    /// The ids whose values are below the constant of `test`, up to it, and of
+    /// its type at all: the three sets its comparisons read.
+    fn cuts(&self, test: &Test) -> Result<[Vec<u32>; 3], CubeRefusal> {
+        let mut cuts = <[Vec<u32>; 3]>::default();
+        let [below, upto, all] = &mut cuts;
+        for (id, value) in self.readings(test.t)? {
+            let is = |op| values::compare(&value, op, &test.v) == Some(true);
+            below.extend(is(CompOp::Lt).then_some(id));
+            upto.extend(is(CompOp::Le).then_some(id));
+            all.push(id);
         }
         Ok(cuts)
     }
 
-    /// Hold the sets that comparisons with `v` read.
-    fn add_cuts(&mut self, v: u64) -> Result<(), CubeRefusal> {
-        let [below, upto, all] = self.cuts(v)?;
-        for n in [below, upto, all] {
-            if self.lowest.has(n) {
-                continue;
+    /// Hold the sets that `test` reads.
+    fn add_cuts(&mut self, test: &Test) -> Result<(), CubeRefusal> {
+        let at = values::slot(test.t);
+        for ids in self.cuts(test)? {
+            // The values of one type are in one order, so of its lowest ids
+            // the number says which.
+            let n = ids.len() as u16;
+            if !self.lowest[at].has(n) {
+                let set = self.cube.add_set(&self.table, &ids)?;
+                self.lowest[at].put(n, set);
             }
-            let map = self
-                .table
-                .map(&self.table.seal(), TILE)
-                .map_err(CubeRefusal::Map)?;
-            // The ids are in no order: of the three, the bound that `n` counts.
-            let ids = map.globals().iter().filter(|&&id| match n {
-                n if n == all => true,
-                n if n == upto => id <= v,
-                _ => id < v,
-            });
-            let ids: Vec<u32> = ids.map(|&g| g as u32).collect();
-            let set = self.cube.add_set(&self.table, &ids)?;
-            self.lowest.put(n, set);
         }
         Ok(())
     }
 
     /// The ids of the map that pass `test`.
-    fn passing(&self, test: Test) -> Option<SetExpr> {
-        let [below, upto, all] = self.cuts(test.v).ok()?;
-        let set = |n: u16| Some(SetExpr::Set(*self.lowest.get(n)?));
+    fn passing(&self, test: &Test) -> Option<SetExpr> {
+        let lane = &self.lowest[values::slot(test.t)];
+        let cuts = self.cuts(test).ok()?;
+        let [below, upto, all] = cuts.map(|ids| lane.get(ids.len() as u16).copied());
         let but = SetExpr::and_not;
+        let set = |s: Option<u32>| s.map(SetExpr::Set);
         Some(match test.op {
             CompareOp::Lt => set(below)?,
             CompareOp::Le => set(upto)?,
@@ -644,6 +689,27 @@ impl Store {
             CompareOp::Eq => but(set(upto)?, set(below)?),
             CompareOp::Ne => but(set(all)?, but(set(upto)?, set(below)?)),
         })
+    }
+
+    /// Hold the order of the values of type `t`.
+    fn add_order(&mut self, t: ScalarType) -> Result<(), CubeRefusal> {
+        if self.ordered[values::slot(t)].is_some() {
+            return Ok(());
+        }
+        let ids = self.readings(t)?;
+        let mut rels = [0; 2];
+        for (rel, op) in rels.iter_mut().zip([CompOp::Lt, CompOp::Le]) {
+            let pairs = ids.iter().flat_map(|(a, x)| {
+                let after = ids
+                    .iter()
+                    .filter(move |(_, y)| values::compare(x, op, y) == Some(true));
+                after.map(move |(b, _)| (*a, *b))
+            });
+            let pairs: Vec<(u32, u32)> = pairs.collect();
+            *rel = self.cube.add_relation(&self.table, &pairs)?;
+        }
+        self.ordered[values::slot(t)] = Some(rels);
+        Ok(())
     }
 
     /// Add a head's rows: a head wider than two as an n-ary relation (its id
@@ -751,6 +817,15 @@ impl CubeExecutor {
         &mut self.host[at].1
     }
 
+    /// [`Self::put`] for plain ids, which replace typed rows.
+    fn put_ids(&mut self, name: &str) -> &mut Given {
+        let given = self.put(name);
+        if given.typed.is_some() {
+            *given = Given::default();
+        }
+        given
+    }
+
     /// What the host put for `l`.
     fn given(&self, l: Label) -> &Given {
         self.host_at
@@ -761,14 +836,14 @@ impl CubeExecutor {
     /// As `Executor::put_relation`, for a binary `u32` relation given as
     /// rows.
     pub fn put_relation(&mut self, name: &str, rows: &[(u32, u32)]) {
-        self.put(name).pairs = Some(rows.to_vec());
+        self.put_ids(name).pairs = Some(rows.to_vec());
     }
 
     /// A one-column `u32` relation, given as its ids. It is stored in the
     /// cube as a set, and the rules reading it are routed as set expressions
     /// when their shape allows (see the `sets` module).
     pub fn put_set(&mut self, name: &str, ids: &[u32]) {
-        self.put(name).set = Some(ids.to_vec());
+        self.put_ids(name).set = Some(ids.to_vec());
     }
 
     /// A relation of `width` columns, more than two, given as rows. A repeated
@@ -776,13 +851,13 @@ impl CubeExecutor {
     /// another width than the plan's ([`PlanRefusal::RowWidth`]).
     pub fn put_rows(&mut self, name: &str, width: usize, rows: &[&[u32]]) {
         let rows = distinct(rows.iter().map(|r| r.to_vec()));
-        self.put(name).wide = Some((width, rows));
+        self.put_ids(name).wide = Some((width, rows));
     }
 
     /// A zero-column relation: whether it holds. One nobody states and no
     /// rule derives does not hold, as any relation with no rows is empty.
     pub fn put_truth(&mut self, name: &str, holds: bool) {
-        self.put(name).truth = Some(holds);
+        self.put_ids(name).truth = Some(holds);
     }
 
     /// The codebook label of a data relation, after [`Self::execute_plan`]
@@ -902,9 +977,18 @@ impl CubeExecutor {
             ConstValue::I64(i) => u32::try_from(*i).ok(),
             _ => None,
         };
+        self.seeds.clear();
+        // A signed seed is put as its number, a typed signed value is not.
+        let signed = self.holds_typed(&[ScalarType::I32, ScalarType::I64]);
         for seed in &plan.magic.seeds {
             let name = &seed.relation;
             let unrepresentable = || PlanRefusal::MagicSeedUnrepresentable(name.clone());
+            let mut values = seed.rows.iter().flatten();
+            if values.all(|v| matches!(v, ConstValue::U32(_) | ConstValue::U64(_))) {
+                self.seeds.push(name.clone());
+            } else if signed {
+                return Err(unrepresentable());
+            }
             let arity = plan
                 .magic
                 .relation(name)
@@ -1024,6 +1108,7 @@ impl CubeExecutor {
     pub fn execute_plan(&mut self, plan: &ExecutionPlan) -> Result<Report, PlanRefusal> {
         // The plan's own seeds first, so intake sees them as supplied.
         self.put_plan_seeds(plan)?;
+        self.number_values();
         // Boundary: intern the data relations, once.
         self.intern(plan)?;
         // A report from another program is named as such before its seed.
@@ -1131,7 +1216,9 @@ impl CubeExecutor {
             joined,
             by_row: Lane::default(),
             singletons: Lane::default(),
-            lowest: Lane::default(),
+            lowest: Default::default(),
+            ordered: [None; values::TYPES],
+            read: self.read.clone(),
             nothing: None,
             negated: HashMap::new(),
             values: Lane::default(),
@@ -1145,7 +1232,19 @@ impl CubeExecutor {
             store.add_constant(v).map_err(PlanRefusal::Cube)?;
         }
         for (_, test) in filters.tests {
-            store.add_cuts(test.v).map_err(PlanRefusal::Cube)?;
+            store.add_cuts(&test).map_err(PlanRefusal::Cube)?;
+        }
+        if !filters.distinct.is_empty() || !filters.orders.is_empty() {
+            store.add_nothing().map_err(PlanRefusal::Cube)?;
+        }
+        if !filters.orders.is_empty() {
+            let known = plan.rel_arities.keys().filter_map(|&rel| {
+                let name = self.registered.get(rel)?;
+                self.types_of(name)
+            });
+            for &t in known.flatten() {
+                store.add_order(t).map_err(PlanRefusal::Cube)?;
+            }
         }
         let mut reingested: Vec<(Label, String)> = Vec::new();
         // One-column relations: stored sets, and the expressions of the
@@ -2167,6 +2266,7 @@ impl CubeExecutor {
             distinct,
             constants,
             tests,
+            orders,
             columns,
             negated,
         } = flatten_body(body, &arity)?;
@@ -2179,6 +2279,13 @@ impl CubeExecutor {
                 Some(o)
             })
             .collect();
+        for t in tests.iter().map(|(_, test)| test.t) {
+            self.typed(t)?;
+        }
+        let ordered = orders
+            .iter()
+            .map(|o| self.order(store, &leaves, &widths, *o))
+            .collect::<Result<Vec<_>, _>>()?;
         let var = |c: usize| u8::try_from(c).map_err(|_| Refusal::Unfold("variable limit"));
         let labels = leaves
             .iter()
@@ -2221,9 +2328,9 @@ impl CubeExecutor {
                     set: SetExpr::Set(set),
                 });
             }
-            for &(c, test) in &tests {
+            for (c, test) in &tests {
                 restrict.push(Restrict {
-                    var: var(class[c])?,
+                    var: var(class[*c])?,
                     set: store.passing(test).ok_or(Refusal::Constant)?,
                 });
             }
@@ -2246,10 +2353,31 @@ impl CubeExecutor {
                     _ => return Err(Refusal::Body("negated Join")),
                 }
             }
-            let mut pairs = distinct
-                .iter()
-                .map(|&(a, b)| Ok([var(class[a])?, var(class[b])?]))
-                .collect::<Result<Vec<_>, Refusal>>()?;
+            let mut pairs = Vec::new();
+            // A value neither differs from itself nor is below itself.
+            let never = |var: u8| -> Result<Restrict, Refusal> {
+                let set = store.nothing.ok_or(Refusal::Constant)?;
+                Ok(Restrict {
+                    var,
+                    set: SetExpr::Set(set),
+                })
+            };
+            for &(a, b) in &distinct {
+                let vars = [var(class[a])?, var(class[b])?];
+                if vars[0] == vars[1] {
+                    restrict.push(never(vars[0])?);
+                } else {
+                    pairs.push(vars);
+                }
+            }
+            for (order, &rel) in orders.iter().zip(&ordered) {
+                let vars = [var(class[order.left])?, var(class[order.right])?];
+                if vars[0] != vars[1] {
+                    atoms.push(Atom { rel, vars });
+                } else if order.strict {
+                    restrict.push(never(vars[0])?);
+                }
+            }
             for (i, label) in labels.iter().enumerate() {
                 if widths[i] == 1 {
                     // A one-column atom: the semijoin of its variable with
@@ -2356,6 +2484,43 @@ impl CubeExecutor {
             }
             return Ok(out);
         }
+    }
+
+    /// Refused when ids that say nothing about their values may be compared as
+    /// values of type `t`.
+    fn typed(&self, t: ScalarType) -> Result<(), Refusal> {
+        match self.untyped(t) {
+            Some(name) => Err(Refusal::Untyped(t, name.to_string())),
+            None => Ok(()),
+        }
+    }
+
+    /// The pair relation of an order between two columns of a joined row.
+    fn order(
+        &self,
+        store: &Store,
+        leaves: &[RelId],
+        widths: &[usize],
+        order: Order,
+    ) -> Result<u32, Refusal> {
+        let type_of = |column: usize| {
+            let mut first = 0;
+            for (&rel, &width) in leaves.iter().zip(widths) {
+                if column < first + width {
+                    let types = self.types_of(self.registered.get(rel)?)?;
+                    return types.get(column - first).copied();
+                }
+                first += width;
+            }
+            None
+        };
+        let t = type_of(order.left).ok_or(Refusal::ColumnTypes)?;
+        if type_of(order.right) != Some(t) {
+            return Err(Refusal::ColumnTypes);
+        }
+        self.typed(t)?;
+        let rels = store.ordered[values::slot(t)].ok_or(Refusal::ColumnTypes)?;
+        Ok(rels[usize::from(!order.strict)])
     }
 
     /// The rows of a disjunction of recipes: two-column heads ORed on the
@@ -2606,57 +2771,6 @@ fn flatten_body(body: &RirNode, arity: &Arity<'_>) -> Result<Flat, Refusal> {
     }
 }
 
-/// A comparison `col op v`. An id of a `u32` or `u64` column is its value.
-#[derive(Clone, Copy)]
-struct Test {
-    op: CompareOp,
-    v: u64,
-}
-
-impl Test {
-    fn passes(self, id: u32) -> bool {
-        let id = u64::from(id);
-        match self.op {
-            CompareOp::Eq => id == self.v,
-            CompareOp::Ne => id != self.v,
-            CompareOp::Lt => id < self.v,
-            CompareOp::Le => id <= self.v,
-            CompareOp::Gt => id > self.v,
-            CompareOp::Ge => id >= self.v,
-        }
-    }
-
-    /// The column and the test of a comparison with a `u32` or `u64` constant,
-    /// which may stand on either side.
-    fn of(predicate: &Expr) -> Option<(usize, Self)> {
-        let Expr::Compare { left, op, right } = predicate else {
-            return None;
-        };
-        let (c, op, v) = match (left.as_ref(), right.as_ref()) {
-            (Expr::Column(c), Expr::Const(v)) => (*c, *op, v),
-            (Expr::Const(v), Expr::Column(c)) => (*c, mirrored(*op), v),
-            _ => return None,
-        };
-        let v = match v {
-            ConstValue::U32(v) => u64::from(*v),
-            ConstValue::U64(v) => *v,
-            _ => return None,
-        };
-        Some((c, Self { op, v }))
-    }
-}
-
-/// The operator with its sides exchanged.
-fn mirrored(op: CompareOp) -> CompareOp {
-    match op {
-        CompareOp::Lt => CompareOp::Gt,
-        CompareOp::Le => CompareOp::Ge,
-        CompareOp::Gt => CompareOp::Lt,
-        CompareOp::Ge => CompareOp::Le,
-        CompareOp::Eq | CompareOp::Ne => op,
-    }
-}
-
 /// The conjuncts of a filter a conjunctive body can hold, by kind.
 #[derive(Default)]
 struct Conjuncts {
@@ -2664,14 +2778,21 @@ struct Conjuncts {
     distinct: Vec<(usize, usize)>,
     constants: Vec<(usize, u32)>,
     tests: Vec<(usize, Test)>,
+    orders: Vec<Order>,
 }
 
 impl Conjuncts {
+    /// Whether every comparison is one of numbers, which [`Self::holds`]
+    /// decides on them alone.
+    fn plain(&self) -> bool {
+        self.orders.is_empty() && self.tests.iter().all(|(_, t)| values::plain(t.t))
+    }
+
     fn holds(&self, row: &[u32]) -> bool {
         self.equal.iter().all(|&(a, b)| row[a] == row[b])
             && self.distinct.iter().all(|&(a, b)| row[a] != row[b])
             && self.constants.iter().all(|&(c, v)| row[c] == v)
-            && self.tests.iter().all(|&(c, t)| t.passes(row[c]))
+            && self.tests.iter().all(|(c, t)| t.passes(row[*c]))
     }
 
     fn of(predicate: &Expr) -> Result<Self, Refusal> {
@@ -2703,6 +2824,10 @@ impl Conjuncts {
             self.constants.push(c);
             return Ok(());
         }
+        if let Some(order) = Order::of(predicate) {
+            self.orders.push(order);
+            return Ok(());
+        }
         self.tests
             .push(Test::of(predicate).ok_or(Refusal::JoinFilter)?);
         Ok(())
@@ -2714,7 +2839,8 @@ impl Conjuncts {
         pairs
             .map(|&(a, b)| a.max(b))
             .chain(self.constants.iter().map(|&(c, _)| c))
-            .chain(self.tests.iter().map(|&(c, _)| c))
+            .chain(self.tests.iter().map(|(c, _)| *c))
+            .chain(self.orders.iter().map(|o| o.left.max(o.right)))
             .max()
     }
 }
@@ -2806,7 +2932,13 @@ fn flatten(
                     .extend(c.distinct.iter().map(|&(a, b)| (own[a], own[b])));
                 flat.constants
                     .extend(c.constants.iter().map(|&(c, v)| (own[c], v)));
-                flat.tests.extend(c.tests.iter().map(|&(c, t)| (own[c], t)));
+                flat.tests
+                    .extend(c.tests.into_iter().map(|(c, t)| (own[c], t)));
+                flat.orders.extend(c.orders.iter().map(|o| Order {
+                    left: own[o.left],
+                    right: own[o.right],
+                    ..*o
+                }));
                 Ok(own)
             }
             // Plain columns inside the tree: what is left of a ground atom.
@@ -2972,13 +3104,15 @@ fn mask_rows(store: &Store, mask: &[u64]) -> Vec<Vec<u32>> {
         .collect()
 }
 
-/// Every comparison with a constant in a filter of `n`.
+/// Every comparison in a filter of `n`, but the equalities of columns.
 fn filter_constants(n: &RirNode, out: &mut Conjuncts) {
     match n {
         RirNode::Filter { input, predicate } => {
             if let Ok(c) = Conjuncts::of(predicate) {
+                out.distinct.extend(c.distinct);
                 out.constants.extend(c.constants);
                 out.tests.extend(c.tests);
+                out.orders.extend(c.orders);
             }
             filter_constants(input, out);
         }
