@@ -572,18 +572,61 @@ fn a_negated_pair_in_recursion_takes_the_row_loop() {
     }
 }
 
-/// FAILS IF: an SCC with a one-column member, which no path runs, is answered
-/// instead of refused.
+/// FAILS IF: an SCC with one-column members beside a binary one differs from
+/// the naive fixpoint. A rule here reads two members at once, so a round that
+/// read only the last one's new rows would miss answers.
 #[test]
-fn a_one_column_member_beside_a_binary_one_is_refused() {
+fn one_column_members_beside_a_binary_one() {
     let src = r#"
-        pred e(u32, u32). pred g(u32, u32). pred s(u32). pred t(u32, u32).
+        pred e(u32, u32). pred g(u32, u32). pred s(u32). pred o(u32). pred t(u32, u32).
         s(X) :- g(X, Y).
         s(Y) :- t(X, Y).
-        t(X, Y) :- e(X, Y), s(X).
+        o(Y) :- s(X), e(X, Y).
+        t(X, Y) :- e(X, Y), s(X), o(Y).
+        t(X, Z) :- t(X, Y), t(Y, Z), s(Z).
     "#;
-    let (ex, r) = run(src, &[("e", &[(1, 2), (2, 3), (4, 5)]), ("g", &[(1, 1)])]);
-    assert!(r.continued.is_empty());
-    assert_eq!(r.refused.len(), 3, "{:?}", r.refused);
-    assert!(ex.relation("t").is_none() && ex.relation("s").is_none());
+    let mut state = 7u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as u32 % 9
+    };
+    let mut grown = 0;
+    for _ in 0..40 {
+        let e: Vec<(u32, u32)> = (0..12).map(|_| (next(), next())).collect();
+        let g = [(next(), 0)];
+        let (ex, r) = run(src, &[("e", &e), ("g", &g)]);
+        assert!(r.refused.is_empty(), "{:?}", r.refused);
+        assert!(r.continued.is_empty());
+        let (mut s, mut o, mut t) = ([false; 9], [false; 9], [[false; 9]; 9]);
+        s[g[0].0 as usize] = true;
+        loop {
+            let before = (s, o, t);
+            for &(x, y) in &e {
+                let (x, y) = (x as usize, y as usize);
+                o[y] |= s[x];
+                t[x][y] |= s[x] && o[y];
+            }
+            for x in 0..9 {
+                for y in 0..9 {
+                    s[y] |= t[x][y];
+                    for z in 0..9 {
+                        t[x][z] |= t[x][y] && t[y][z] && s[z];
+                    }
+                }
+            }
+            if (s, o, t) == before {
+                break;
+            }
+        }
+        let ones = |v: [bool; 9]| (0..9).filter(|&i| v[i as usize]).map(|i| vec![i]).collect();
+        assert_eq!(rows(&ex, "s"), ones(s), "{e:?} {g:?}");
+        assert_eq!(rows(&ex, "o"), ones(o), "{e:?} {g:?}");
+        let pairs = (0..81u32).map(|i| (i / 9, i % 9));
+        let pairs = pairs.filter(|&(x, y)| t[x as usize][y as usize]);
+        assert_eq!(rows(&ex, "t"), pairs.map(|(x, y)| vec![x, y]).collect());
+        grown += usize::from(s.iter().filter(|&&b| b).count() > 3);
+    }
+    assert!(grown > 10, "{grown}");
 }

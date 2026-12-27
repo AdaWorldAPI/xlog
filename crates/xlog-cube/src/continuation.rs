@@ -29,7 +29,7 @@ use lance_graph_xlog::cube::{Atom, BodyScratch, PairAnswer, PresenceAtom};
 use xlog_ir::{ProjectExpr, RirNode};
 
 use crate::lanes::{Labels, Lane};
-use crate::{lookup, CubeExecutor, Label, Recipe, Refusal, Rows, Scc, Store};
+use crate::{computed, lookup, CubeExecutor, Label, Recipe, Refusal, Rows, Scc, Store};
 
 /// The relation ids a recipe atom carries where it reads a binary member: the
 /// member's label past this. Never a cube relation, so an atom carrying one
@@ -88,7 +88,14 @@ impl CubeExecutor {
         put: &Lane<Label, Rows>,
     ) -> Option<Continuation<'p>> {
         let members: Labels = scc.members.iter().filter(|&m| !store.wide.has(m)).collect();
-        if !scc.recursive || members.is_empty() || put.keys().any(|m| !members.has(m)) {
+        // The planes of a continuation are as long as the map, so no rule beside
+        // it may append to that.
+        let computes = |b: &RirNode| computed::computed(b).is_some();
+        if !scc.recursive
+            || members.is_empty()
+            || put.keys().any(|m| !members.has(m))
+            || scc.rules.iter().any(|(_, b)| computes(b))
+        {
             return None;
         }
         // A wide member is never an atom here, and a relation of another

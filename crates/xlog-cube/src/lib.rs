@@ -76,6 +76,10 @@
 //! rows are never compared. What an id means to a comparison is its column's
 //! type (the `values` module).
 //!
+//! A rule may compute columns (`Z is X + Y`, the `computed` module) and filter
+//! on them. A computed value the map does not hold is appended to it, so it
+//! joins and recurses like any other.
+//!
 //! A body may hold negated atoms over relations of earlier components, with
 //! at most two free variables each (the `negation` module). A negated member
 //! of the rule's own recursive SCC is refused.
@@ -150,6 +154,7 @@ use negation::{Negated, Without};
 pub use values::ValueRefusal;
 use values::{Order, Test, Typed, Values};
 
+mod computed;
 mod continuation;
 mod count;
 mod ground;
@@ -274,8 +279,17 @@ pub enum Refusal {
     /// A comparison of values of this type, while a relation that may hold
     /// some was put as plain ids.
     Untyped(ScalarType, String),
-    /// An order between two columns whose types are not declared, or differ.
+    /// An order between two columns whose types are not declared, or differ, or
+    /// an expression over a column of no declared type.
     ColumnTypes,
+    /// A negated atom over two columns, one of them computed.
+    NegatedComputed,
+    /// A computed value that no id stands for.
+    ValueRange,
+    /// An expression without a value.
+    Evaluation(String),
+    /// The values a plan computes, with those it was given, outgrow the map.
+    MapFull,
     /// The cube refused the body.
     CubeBody(BodyRefusal),
 }
@@ -320,6 +334,12 @@ impl fmt::Display for Refusal {
             Refusal::ColumnTypes => {
                 write!(f, "orders two columns whose types are undeclared or differ")
             }
+            Refusal::NegatedComputed => {
+                write!(f, "a negated atom with two variables, one of them computed")
+            }
+            Refusal::ValueRange => write!(f, "computes a value outside the ids of its type"),
+            Refusal::Evaluation(why) => write!(f, "expression without a value: {why}"),
+            Refusal::MapFull => write!(f, "computes more values than the map's 256 ids"),
             Refusal::NoRecipe(l) => write!(f, "wide relation (label {l}) has no recipe"),
             Refusal::NegatedMember(l) => {
                 write!(f, "negates label {l}, a member of its own recursive SCC")
@@ -537,6 +557,13 @@ struct Store {
     ordered: [Option<[u32; 2]>; values::TYPES],
     /// The values the ids stand for.
     read: Values,
+    /// How many values [`Self::read`] named when those sets were made. A new
+    /// value may get an id the map already holds for another type.
+    compared: usize,
+    /// The comparisons of the plan's rules, and the types they order: what
+    /// the sets above are made for.
+    filters: Conjuncts,
+    order_types: Vec<ScalarType>,
     /// The empty set: what a constant that is no id of the map stands for, and
     /// the values that differ from themselves.
     nothing: Option<u32>,
@@ -602,6 +629,80 @@ impl Store {
             .map(&self.table.seal(), TILE)
             .map_err(CubeRefusal::Map)?;
         Ok(map.local(u64::from(v)).ok())
+    }
+
+    /// Hold what the comparisons of the plan read, over the ids of the map.
+    fn add_filters(&mut self) -> Result<(), CubeRefusal> {
+        let filters = std::mem::take(&mut self.filters);
+        for &(_, v) in &filters.constants {
+            self.add_constant(v)?;
+        }
+        for (_, test) in &filters.tests {
+            self.add_cuts(test)?;
+        }
+        if !filters.distinct.is_empty() || !filters.orders.is_empty() {
+            self.add_nothing()?;
+        }
+        for t in self.order_types.clone() {
+            self.add_order(t)?;
+        }
+        self.filters = filters;
+        Ok(())
+    }
+
+    /// Append `ids` the map does not hold to it. No id moves, so the cube's
+    /// relations stay as they are; the sets over all ids are made again, and
+    /// those that compare values also when only a value is new.
+    fn hold(&mut self, ids: impl Iterator<Item = u32>) -> Result<(), Refusal> {
+        let mut globals = self.globals().map_err(Refusal::Cube)?.to_vec();
+        let held = globals.len();
+        for id in ids {
+            let known = self.position(id).map_err(Refusal::Cube)?.is_some();
+            if !known && !globals[held..].contains(&u64::from(id)) {
+                if globals.len() == Width::W256.positions() {
+                    return Err(Refusal::MapFull);
+                }
+                globals.push(u64::from(id));
+            }
+        }
+        if globals.len() > held {
+            self.extend(&globals).map_err(Refusal::Cube)?;
+        } else if self.read.named() > self.compared {
+            self.compare_again().map_err(Refusal::Cube)?;
+        }
+        Ok(())
+    }
+
+    fn globals(&self) -> Result<&[u64], CubeRefusal> {
+        let map = self.table.map(&self.table.seal(), TILE);
+        Ok(map.map_err(CubeRefusal::Map)?.globals())
+    }
+
+    fn extend(&mut self, globals: &[u64]) -> Result<(), CubeRefusal> {
+        let map = LocalMap::prepare(Width::W256, globals).map_err(CubeRefusal::Domain)?;
+        self.table.advance(1, 1, vec![(TILE, Some(map))]);
+        self.cube.rebase(&self.table, &self.table.seal())?;
+        if self.universe.take().is_some() {
+            self.add_universe()?;
+        }
+        self.compare_again()
+    }
+
+    /// Make the comparison sets over the ids and values there are now.
+    fn compare_again(&mut self) -> Result<(), CubeRefusal> {
+        self.lowest = Default::default();
+        self.ordered = [None; values::TYPES];
+        self.compared = self.read.named();
+        self.add_filters()
+    }
+
+    /// Hold every id of the map as a set.
+    fn add_universe(&mut self) -> Result<(), CubeRefusal> {
+        if self.universe.is_none() {
+            let ids: Vec<u32> = self.globals()?.iter().map(|&g| g as u32).collect();
+            self.universe = Some(self.cube.add_set(&self.table, &ids)?);
+        }
+        Ok(())
     }
 
     /// Hold the constant `v` as a set.
@@ -729,15 +830,27 @@ impl Store {
         if id & WIDE == 0 || !self.joined.has(l) || self.by_row.has(WideId(id)) {
             return Ok(());
         }
-        let map = self
-            .table
-            .map(&self.table.seal(), TILE)
-            .map_err(CubeRefusal::Map)?;
-        let ids = map.globals();
-        if rows.len() > ids.len() {
+        if rows.len() > Width::W256.positions() {
             self.by_row.put(WideId(id), Err(rows.len()));
             return Ok(());
         }
+        // A row is named by the id at its position. With more rows than ids,
+        // ids that nothing uses yet are appended, the highest first.
+        let mut globals = self.globals()?.to_vec();
+        if globals.len() < rows.len() {
+            let mut free = Vec::new();
+            for id in (0..=u32::MAX).rev() {
+                if globals.len() + free.len() == rows.len() {
+                    break;
+                }
+                if self.position(id)?.is_none() {
+                    free.push(u64::from(id));
+                }
+            }
+            globals.extend(free);
+            self.extend(&globals)?;
+        }
+        let ids = &globals;
         let width = self.width(id)?;
         let columns: Vec<Vec<(u32, u32)>> = (0..width)
             .map(|c| {
@@ -1181,19 +1294,6 @@ impl CubeExecutor {
             .collect();
         ids.sort_unstable();
         ids.dedup();
-        if !joined.is_empty() {
-            // A row of a joined wide relation is named by a position, so the
-            // tile is filled with ids nothing else uses. They occur in row
-            // columns only, which no head reads.
-            // Counting down, the ids used are met in order, from their last.
-            let mut used = ids.iter().rev().copied().peekable();
-            let free: Vec<u64> = (0..=u64::from(u32::MAX))
-                .rev()
-                .filter(|&i| used.next_if_eq(&i).is_none())
-                .take(Width::W256.positions().saturating_sub(ids.len()))
-                .collect();
-            ids.extend(free);
-        }
         let map = LocalMap::prepare(Width::W256, &ids).map_err(|_| PlanRefusal::Domain)?;
         let mut table = MapTable::new(1, 1);
         table.advance(1, 1, vec![(TILE, Some(map))]);
@@ -1219,6 +1319,9 @@ impl CubeExecutor {
             lowest: Default::default(),
             ordered: [None; values::TYPES],
             read: self.read.clone(),
+            compared: self.read.named(),
+            filters: Conjuncts::default(),
+            order_types: Vec::new(),
             nothing: None,
             negated: HashMap::new(),
             values: Lane::default(),
@@ -1228,24 +1331,19 @@ impl CubeExecutor {
         for rule in plan.rules_by_scc.iter().flatten() {
             filter_constants(&rule.body, &mut filters);
         }
-        for (_, v) in filters.constants {
-            store.add_constant(v).map_err(PlanRefusal::Cube)?;
-        }
-        for (_, test) in filters.tests {
-            store.add_cuts(&test).map_err(PlanRefusal::Cube)?;
-        }
-        if !filters.distinct.is_empty() || !filters.orders.is_empty() {
-            store.add_nothing().map_err(PlanRefusal::Cube)?;
-        }
         if !filters.orders.is_empty() {
             let known = plan.rel_arities.keys().filter_map(|&rel| {
                 let name = self.registered.get(rel)?;
                 self.types_of(name)
             });
             for &t in known.flatten() {
-                store.add_order(t).map_err(PlanRefusal::Cube)?;
+                if !store.order_types.contains(&t) {
+                    store.order_types.push(t);
+                }
             }
         }
+        store.filters = filters;
+        store.add_filters().map_err(PlanRefusal::Cube)?;
         let mut reingested: Vec<(Label, String)> = Vec::new();
         // One-column relations: stored sets, and the expressions of the
         // heads routed so far (`store.exprs`).
@@ -1541,6 +1639,7 @@ impl CubeExecutor {
             }
         }
         self.out = produced;
+        self.read = store.read.clone();
 
         // Boundary: labels to names, through the codebook.
         let name = |l: &Label| self.vocab.label(*l).unwrap_or_default().to_string();
@@ -1836,7 +1935,7 @@ impl CubeExecutor {
         let mut delta: Lane<Label, Rows> = put.clone();
         let mut recursive: Vec<(Label, &RirNode, Vec<usize>)> = Vec::new();
         for (head, body) in &scc.rules {
-            let atoms = atoms(body)?
+            let atoms = atoms(&computed::body(body))?
                 .into_iter()
                 .map(|rel| self.label(rel))
                 .collect::<Result<Vec<_>, _>>()?;
@@ -1868,6 +1967,15 @@ impl CubeExecutor {
                     .collect();
                 grew |= !new.is_empty();
                 all.extend(new.iter().cloned());
+                // A one-column member is a set, and its atoms read the whole
+                // of it every round.
+                if store.columns.get(m) == Some(&1) {
+                    let ids: Vec<u32> = all.iter().map(|r| r[0]).collect();
+                    let id = store.cube.add_set(&store.table, &ids);
+                    let id = id.map_err(Refusal::Cube)?;
+                    store.exprs.put(m, SetExpr::Set(id));
+                    continue;
+                }
                 let add = |store: &mut Store, rows: Vec<&[u32]>| {
                     store
                         .add_head(m, &rows)
@@ -1911,6 +2019,9 @@ impl CubeExecutor {
         });
         if let Some(w) = word {
             return Err(Refusal::Behaviour(w));
+        }
+        if let Some(c) = computed::computed(body) {
+            return self.compute(store, resolve, &c?);
         }
         // A body naming a deferred head runs as recipes, substituting it.
         let leaves = atoms(body).unwrap_or_default();
@@ -2006,6 +2117,7 @@ impl CubeExecutor {
                     other => other,
                 };
                 let width = match scanned {
+                    RirNode::Scan { rel } if store.arity.get(*rel) == Some(&1) => 1,
                     RirNode::Scan { rel } => {
                         let id = resolve(self.label(*rel)?, 0)?;
                         store.width(id).map_err(Refusal::Cube)?
