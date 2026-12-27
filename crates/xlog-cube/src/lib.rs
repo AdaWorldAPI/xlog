@@ -1236,7 +1236,7 @@ impl CubeExecutor {
 
     pub fn relation(&self, name: &str) -> Option<Vec<Vec<u32>>> {
         if let Some(rows) = self.vocab.index_of(name).and_then(|l| self.out.get(l)) {
-            return Some(rows.iter().cloned().collect());
+            return Some(rows.iter().map(|r| r.to_vec()).collect());
         }
         let (_, given) = self.host.iter().find(|(n, _)| n == name)?;
         if let Some(ids) = &given.set {
@@ -1545,7 +1545,7 @@ impl CubeExecutor {
                     self.value_scc(&mut store, &current, &scc.rules, &produced, valued)
                         .map(|mut heads| {
                             for (m, rows) in put.iter() {
-                                heads.at(m).extend(rows.iter().cloned());
+                                heads.at(m).extend(rows.iter().map(|r| r.to_vec()));
                             }
                             heads
                         })
@@ -1590,7 +1590,7 @@ impl CubeExecutor {
                     self.plain_scc(&mut store, &current, scc, &undemanded, &mut undecoded)
                         .map(|mut heads| {
                             for (m, rows) in put.iter() {
-                                heads.at(m).extend(rows.iter().cloned());
+                                heads.at(m).extend(rows.iter().map(|r| r.to_vec()));
                             }
                             heads
                         })
@@ -2004,7 +2004,7 @@ impl CubeExecutor {
                     .filter(|r| !all.contains(r))
                     .collect();
                 grew |= !new.is_empty();
-                all.extend(new.iter().cloned());
+                all.extend(new.iter().map(|r| r.to_vec()));
                 // A one-column member is a set, and its atoms read the whole
                 // of it every round.
                 if store.columns.get(m) == Some(&1) {
@@ -3312,7 +3312,7 @@ fn lookup(ids: &Lane<Label, u32>, l: Label) -> Result<u32, Refusal> {
 }
 
 /// Rows read in place.
-fn refs<'a, R: AsRef<[u32]> + 'a>(rows: impl IntoIterator<Item = &'a R>) -> Vec<&'a [u32]> {
+fn refs<'a, R: AsRef<[u32]> + ?Sized + 'a>(rows: impl IntoIterator<Item = &'a R>) -> Vec<&'a [u32]> {
     rows.into_iter().map(AsRef::as_ref).collect()
 }
 

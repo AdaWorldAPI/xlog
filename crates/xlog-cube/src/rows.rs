@@ -19,6 +19,8 @@
 pub(crate) struct Rows {
     width: usize,
     buf: Vec<u32>,
+    /// Whether the distinct zero-column row `[]` is present (arity-0 relation).
+    unit: bool,
     /// Reused compaction buffer so `normalize` does not allocate per batch.
     scratch: Vec<u32>,
 }
@@ -34,19 +36,22 @@ impl Rows {
 
     /// Number of distinct rows currently held.
     pub(crate) fn len(&self) -> usize {
-        if self.width == 0 {
-            0
-        } else {
+        if self.width != 0 {
             self.buf.len() / self.width
+        } else {
+            usize::from(self.unit)
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.buf.is_empty()
+        self.width == 0 && !self.unit
     }
 
     /// Membership test by binary search over the sorted arena.
     pub(crate) fn contains(&self, row: &[u32]) -> bool {
+        if row.is_empty() {
+            return self.width == 0 && self.unit;
+        }
         if self.width == 0 || row.len() != self.width {
             return false;
         }
@@ -64,10 +69,12 @@ impl Rows {
     }
 
     pub(crate) fn first(&self) -> Option<&[u32]> {
-        if self.width == 0 || self.buf.is_empty() {
-            None
-        } else {
+        if self.width != 0 && !self.buf.is_empty() {
             Some(&self.buf[..self.width])
+        } else if self.width == 0 && self.unit {
+            Some(&self.buf[..0])
+        } else {
+            None
         }
     }
 
@@ -76,6 +83,7 @@ impl Rows {
         self.buf
             .chunks_exact(w.max(1))
             .take(if w == 0 { 0 } else { self.buf.len() / w })
+            .chain(if self.width == 0 && self.unit { Some(&self.buf[..0]) } else { None })
     }
 
     /// Adds a batch of rows (each an owned tuple, already produced by a rule or
@@ -83,7 +91,13 @@ impl Rows {
     pub(crate) fn extend<I: IntoIterator<Item = Vec<u32>>>(&mut self, rows: I) {
         let mut added = false;
         for row in rows {
-            if self.width == 0 && !row.is_empty() {
+            if row.is_empty() {
+                if self.width == 0 {
+                    self.unit = true;
+                }
+                continue;
+            }
+            if self.width == 0 && !self.unit {
                 self.width = row.len();
             }
             if self.width != 0 && row.len() == self.width {
@@ -122,6 +136,7 @@ impl Default for Rows {
         Self {
             width: 0,
             buf: Vec::new(),
+            unit: false,
             scratch: Vec::new(),
         }
     }
@@ -140,6 +155,7 @@ impl Clone for Rows {
         Self {
             width: self.width,
             buf: self.buf.clone(),
+            unit: self.unit,
             scratch: Vec::new(),
         }
     }
@@ -173,7 +189,7 @@ impl IntoIterator for Rows {
 
     fn into_iter(self) -> Self::IntoIter {
         if self.width == 0 {
-            return Vec::new().into_iter();
+            return if self.unit { vec![Vec::new()] } else { Vec::new() }.into_iter();
         }
         self.buf
             .chunks_exact(self.width)
@@ -222,6 +238,14 @@ mod tests {
         assert_eq!(empty.len(), 0);
         assert!(empty.is_empty());
         assert!(!empty.contains(&[]));
+        let mut arity0 = Rows::new();
+        arity0.extend(vec![vec![], vec![]]);
+        assert_eq!(arity0.len(), 1);
+        assert!(!arity0.is_empty());
+        assert!(arity0.contains(&[]));
+        assert_eq!(arity0.first(), Some(&[][..]));
+        assert_eq!(arity0.iter().count(), 1);
+        assert_eq!(arity0.into_iter().collect::<Vec<_>>(), vec![vec![]]);
         let rows: Rows = vec![vec![5u32], vec![2], vec![5], vec![9]]
             .into_iter()
             .collect();
