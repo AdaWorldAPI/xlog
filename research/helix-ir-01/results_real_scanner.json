@@ -1,0 +1,24 @@
+{
+  "pinned_scanner": "scripts/map_retirement.py",
+  "private_alias_line": {
+    "file": "crates/xlog-cube/src/lib.rs",
+    "line": 477,
+    "text": "type Rows = BTreeSet<Vec<u32>>;"
+  },
+  "per_file_flagged": {
+    "crates/xlog-cube/src/lib.rs": {
+      "flagged_count": 14
+    },
+    "crates/xlog-cube/src/count.rs": {
+      "flagged_count": 0
+    },
+    "crates/xlog-cube/src/continuation.rs": {
+      "flagged_count": 0
+    }
+  },
+  "non_import_statements_containing_Rows_token": {
+    "count.rs": 4,
+    "continuation.rs": 3
+  },
+  "assertion_blind_spot_confirmed": true
+}

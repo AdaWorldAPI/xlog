@@ -1,0 +1,303 @@
+{
+  "transitions": [
+    {
+      "version": 0,
+      "name": "v0 baseline",
+      "lsp_calls": 310,
+      "lsp_retries": 24,
+      "edb_added_tuples": 0,
+      "edb_removed_tuples": 0,
+      "derived_site_prod_coll_size": 26,
+      "derived_site_test_coll_size": 7,
+      "site_prod_coll_sym_diff_from_prev": 0,
+      "site_reach_coll_sym_diff_from_prev": 0,
+      "full": {
+        "instantiations": 1516,
+        "iterations": 9,
+        "rows_scanned": 68229
+      },
+      "demand": {
+        "instantiations": 737,
+        "iterations": 8,
+        "rows_scanned": 27831
+      },
+      "differential": {
+        "instantiations": 0,
+        "rows_scanned": 0,
+        "rules_touched": 16,
+        "rules_skipped": 0
+      }
+    },
+    {
+      "version": 1,
+      "name": "M1 add alias",
+      "lsp_calls": 312,
+      "lsp_retries": 24,
+      "edb_added_tuples": 1,
+      "edb_removed_tuples": 0,
+      "derived_site_prod_coll_size": 26,
+      "derived_site_test_coll_size": 7,
+      "site_prod_coll_sym_diff_from_prev": 0,
+      "site_reach_coll_sym_diff_from_prev": 0,
+      "full": {
+        "instantiations": 1524,
+        "iterations": 9,
+        "rows_scanned": 68771
+      },
+      "demand": {
+        "instantiations": 744,
+        "iterations": 8,
+        "rows_scanned": 28140
+      },
+      "differential": {
+        "instantiations": 53,
+        "rows_scanned": 645,
+        "rules_touched": 4,
+        "rules_skipped": 12
+      }
+    },
+    {
+      "version": 2,
+      "name": "M2 remove alias",
+      "lsp_calls": 310,
+      "lsp_retries": 24,
+      "edb_added_tuples": 0,
+      "edb_removed_tuples": 1,
+      "derived_site_prod_coll_size": 26,
+      "derived_site_test_coll_size": 7,
+      "site_prod_coll_sym_diff_from_prev": 0,
+      "site_reach_coll_sym_diff_from_prev": 0,
+      "full": {
+        "instantiations": 1516,
+        "iterations": 9,
+        "rows_scanned": 68229
+      },
+      "demand": {
+        "instantiations": 737,
+        "iterations": 8,
+        "rows_scanned": 27831
+      },
+      "differential": {
+        "instantiations": 49,
+        "rows_scanned": 571,
+        "rules_touched": 4,
+        "rules_skipped": 12
+      }
+    },
+    {
+      "version": 3,
+      "name": "M3 change receiver type (CrateSet alias BTreeSet -> Lookalike)",
+      "lsp_calls": 310,
+      "lsp_retries": 24,
+      "edb_added_tuples": 5,
+      "edb_removed_tuples": 4,
+      "derived_site_prod_coll_size": 24,
+      "derived_site_test_coll_size": 7,
+      "site_prod_coll_sym_diff_from_prev": 2,
+      "site_reach_coll_sym_diff_from_prev": 2,
+      "full": {
+        "instantiations": 1459,
+        "iterations": 9,
+        "rows_scanned": 64743
+      },
+      "demand": {
+        "instantiations": 706,
+        "iterations": 8,
+        "rows_scanned": 26356
+      },
+      "differential": {
+        "instantiations": 106,
+        "rows_scanned": 4097,
+        "rules_touched": 12,
+        "rules_skipped": 4
+      }
+    },
+    {
+      "version": 4,
+      "name": "M4 move collection alias into private inline module",
+      "lsp_calls": 310,
+      "lsp_retries": 24,
+      "edb_added_tuples": 0,
+      "edb_removed_tuples": 0,
+      "derived_site_prod_coll_size": 24,
+      "derived_site_test_coll_size": 7,
+      "site_prod_coll_sym_diff_from_prev": 0,
+      "site_reach_coll_sym_diff_from_prev": 0,
+      "full": {
+        "instantiations": 1459,
+        "iterations": 9,
+        "rows_scanned": 64743
+      },
+      "demand": {
+        "instantiations": 706,
+        "iterations": 8,
+        "rows_scanned": 26356
+      },
+      "differential": {
+        "instantiations": 0,
+        "rows_scanned": 0,
+        "rules_touched": 0,
+        "rules_skipped": 16
+      }
+    },
+    {
+      "version": 5,
+      "name": "M5 change method invocation (receiver s -> w on clear)",
+      "lsp_calls": 309,
+      "lsp_retries": 24,
+      "edb_added_tuples": 5,
+      "edb_removed_tuples": 5,
+      "derived_site_prod_coll_size": 23,
+      "derived_site_test_coll_size": 7,
+      "site_prod_coll_sym_diff_from_prev": 1,
+      "site_reach_coll_sym_diff_from_prev": 1,
+      "full": {
+        "instantiations": 1429,
+        "iterations": 9,
+        "rows_scanned": 62827
+      },
+      "demand": {
+        "instantiations": 695,
+        "iterations": 8,
+        "rows_scanned": 25721
+      },
+      "differential": {
+        "instantiations": 5,
+        "rows_scanned": 2938,
+        "rules_touched": 6,
+        "rules_skipped": 10
+      }
+    },
+    {
+      "version": 6,
+      "name": "M6 introduce production execution path to target_btree",
+      "lsp_calls": 311,
+      "lsp_retries": 24,
+      "edb_added_tuples": 1,
+      "edb_removed_tuples": 0,
+      "derived_site_prod_coll_size": 23,
+      "derived_site_test_coll_size": 7,
+      "site_prod_coll_sym_diff_from_prev": 0,
+      "site_reach_coll_sym_diff_from_prev": 1,
+      "full": {
+        "instantiations": 1443,
+        "iterations": 9,
+        "rows_scanned": 63283
+      },
+      "demand": {
+        "instantiations": 695,
+        "iterations": 8,
+        "rows_scanned": 25721
+      },
+      "differential": {
+        "instantiations": 55,
+        "rows_scanned": 3625,
+        "rules_touched": 3,
+        "rules_skipped": 13
+      }
+    },
+    {
+      "version": 7,
+      "name": "M7 remove that production execution path",
+      "lsp_calls": 309,
+      "lsp_retries": 24,
+      "edb_added_tuples": 0,
+      "edb_removed_tuples": 1,
+      "derived_site_prod_coll_size": 23,
+      "derived_site_test_coll_size": 7,
+      "site_prod_coll_sym_diff_from_prev": 0,
+      "site_reach_coll_sym_diff_from_prev": 1,
+      "full": {
+        "instantiations": 1429,
+        "iterations": 9,
+        "rows_scanned": 62827
+      },
+      "demand": {
+        "instantiations": 695,
+        "iterations": 8,
+        "rows_scanned": 25721
+      },
+      "differential": {
+        "instantiations": 52,
+        "rows_scanned": 3543,
+        "rules_touched": 3,
+        "rules_skipped": 13
+      }
+    },
+    {
+      "version": 8,
+      "name": "M8 move independent oracle unit_oracle from test scope to production (remove #[cfg(test)])",
+      "lsp_calls": 308,
+      "lsp_retries": 24,
+      "edb_added_tuples": 1,
+      "edb_removed_tuples": 1,
+      "derived_site_prod_coll_size": 24,
+      "derived_site_test_coll_size": 6,
+      "site_prod_coll_sym_diff_from_prev": 1,
+      "site_reach_coll_sym_diff_from_prev": 0,
+      "full": {
+        "instantiations": 1434,
+        "iterations": 9,
+        "rows_scanned": 62889
+      },
+      "demand": {
+        "instantiations": 708,
+        "iterations": 8,
+        "rows_scanned": 25855
+      },
+      "differential": {
+        "instantiations": 5,
+        "rows_scanned": 6888,
+        "rules_touched": 6,
+        "rules_skipped": 10
+      }
+    },
+    {
+      "version": 9,
+      "name": "M9 move independent oracle back from production to test scope (restore #[cfg(test)])",
+      "lsp_calls": 309,
+      "lsp_retries": 24,
+      "edb_added_tuples": 1,
+      "edb_removed_tuples": 1,
+      "derived_site_prod_coll_size": 23,
+      "derived_site_test_coll_size": 7,
+      "site_prod_coll_sym_diff_from_prev": 1,
+      "site_reach_coll_sym_diff_from_prev": 0,
+      "full": {
+        "instantiations": 1429,
+        "iterations": 9,
+        "rows_scanned": 62827
+      },
+      "demand": {
+        "instantiations": 695,
+        "iterations": 8,
+        "rows_scanned": 25721
+      },
+      "differential": {
+        "instantiations": 5,
+        "rows_scanned": 6888,
+        "rules_touched": 6,
+        "rules_skipped": 10
+      }
+    }
+  ],
+  "cycle_negative_control": {
+    "scenario": "remove root_item(1) (retracting reaches(1)); retain call_edge (1->2),(2->3),(3->2) so reaches(2) has derivations via I=1 and I=3 in the closed state",
+    "initial_counts": {
+      "reaches(2)": 2,
+      "reaches(3)": 1
+    },
+    "naive_count_dred_remaining_live": [
+      2,
+      3
+    ],
+    "exact_fixpoint_live": [],
+    "stale_tuples": [
+      2,
+      3
+    ],
+    "mismatch": true
+  },
+  "final_xlog_cube_stdout": "ok mode=full refused=0 ran=16",
+  "final_xlog_site_prod_coll_size": 23
+}

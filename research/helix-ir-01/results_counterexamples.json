@@ -1,0 +1,142 @@
+{
+  "counterexample_positional_scale_vs_bag_moments": {
+    "row_a": [
+      -1.0,
+      1.0
+    ],
+    "row_b": [
+      1.0,
+      -1.0
+    ],
+    "bags_equal": true,
+    "power_sums_k0_to_k10_equal": true,
+    "scale": [
+      2.0,
+      1.0
+    ],
+    "rmsnorm_eps0_out_a": [
+      -2.0,
+      1.0
+    ],
+    "rmsnorm_eps0_out_b": [
+      2.0,
+      -1.0
+    ],
+    "l1_output_difference": 6.0,
+    "lesson": "Exact bag multiplicity AND every power-sum moment are identical; only positional correlation with Scale distinguishes the rows. Bag/moment preservation is not correlation preservation for ordinal consumers."
+  },
+  "counterexample_marginal_vs_correlation": {
+    "bag_relation_a": [
+      [
+        1,
+        1
+      ],
+      [
+        2,
+        2
+      ]
+    ],
+    "bag_relation_b": [
+      [
+        1,
+        2
+      ],
+      [
+        2,
+        1
+      ]
+    ],
+    "col0_bags_equal": true,
+    "col1_bags_equal": true,
+    "query": "count of tuples (a,b) in R with a == b (diagonal / self-key equality)",
+    "result_a": 2,
+    "result_b": 0,
+    "lesson": "Preserving every per-column marginal multiset does not preserve cross-column correlation (pairings). Projection/elimination of column identity or cross-column key information breaks future self-join consumers."
+  },
+  "counterexample_partial_withdrawal_presence": {
+    "initial_multiplicity": {
+      "key10": 2,
+      "key20": 1
+    },
+    "withdrawn": "one occurrence of key10",
+    "exact_bag_changed": true,
+    "presence_only_change_detected": false,
+    "lesson": "Presence-only state cannot detect partial withdrawal of a duplicate occurrence; exact multiplicity or count planes must stay live (HELIX-ELIM-01 partial-withdrawal refusal)."
+  },
+  "counterexample_cr073_context_guard": {
+    "origin_old": 1.0,
+    "origin_new": 0.5,
+    "delta_old": [
+      -0.8,
+      -1.2
+    ],
+    "delta_rebased": [
+      -0.30000000000000004,
+      -0.7
+    ],
+    "row_membership_unchanged": true,
+    "row_only_guard_fires": false,
+    "context_keyed_guard_fires": true,
+    "true_relu_mask": [
+      true,
+      false
+    ],
+    "stale_threshold_mask_on_new_residuals": [
+      true,
+      true
+    ],
+    "context_updated_mask": [
+      true,
+      false
+    ],
+    "lesson": "Rebase changes no row membership, so a row-delta guard stays false (false-safe); stale threshold on rebased residuals flips the ReLU decision. Keying guards/caches by context (origin/frame/scale) invalidates or refuses correctly \u2014 implements CR-073 \u00a75 control."
+  },
+  "counterexample_tolerance_non_chaining": {
+    "per_step_budget_epsilon": 0.5,
+    "max_observed_single_step_rounding_error": 0.4000000000000057,
+    "drift_at_n_steps": {
+      "1": {
+        "rounded_value": 1.0,
+        "exact_value": 0.6,
+        "drift": 0.4
+      },
+      "10": {
+        "rounded_value": 10.0,
+        "exact_value": 6.0,
+        "drift": 4.0
+      },
+      "100": {
+        "rounded_value": 100.0,
+        "exact_value": 60.0,
+        "drift": 40.0
+      }
+    },
+    "lesson": "Closure under a per-update tolerance epsilon does NOT close over n updates: per-step error <= 0.5 yet drift is 4.0 at n=10 and 40.0 at n=100 (0.4*n). Requires n-step bound, exact re-anchoring accumulator, or refusal (CR-073 \u00a71.3)."
+  },
+  "normalization_broadcast_witness": {
+    "layer_norm_fixture": {
+      "outer": 16,
+      "inner": 32,
+      "N": 512,
+      "eps": 9.999999747378752e-06
+    },
+    "layernorm_materialized_work": {
+      "broadcast_f32_allocated": 1024,
+      "xs_copy_f32": 512,
+      "scale_resident_f32": 32
+    },
+    "layernorm_consumer_indexed_work": {
+      "broadcast_f32_allocated": 0,
+      "xs_copy_f32": 0,
+      "scale_resident_f32": 32
+    },
+    "layernorm_dyadic_bit_mismatches": 0,
+    "layernorm_non_dyadic_random_bit_mismatches": 0,
+    "layernorm_f32_elements_saved_from_broadcast": 1024,
+    "layernorm_f32_elements_saved_from_xs_copy": 512,
+    "layernorm_bytes_saved_excluding_output_at_4B_per_f32": 6144,
+    "mvn_compacted_broadcast_f32_eliminated": 1024,
+    "mvn_broadcast_bytes_eliminated_at_4B": 4096,
+    "note": "Eliminating broadcast/scratch copies while preserving identical f32 rounding points and f64 sum order is bit-exact on both dyadic and non-dyadic fixtures. Changing summation order or moving stages to f64 Welford is a DIFFERENT rounding contract and must not be silently substituted."
+  }
+}
