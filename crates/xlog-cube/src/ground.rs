@@ -16,11 +16,11 @@
 //! ([`CubeExecutor::holds`]), read from presence, not from rows.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
 
 use xlog_core::RelId;
 use xlog_ir::{CompareOp, ConstValue, Expr, JoinType, ProjectExpr, RirNode};
 
+use crate::lanes::{Labels, Lane};
 use crate::{eq_const, CubeExecutor, Label, Refusal, Scc, Store};
 
 /// What is left of an SCC once its ground atoms are evaluated.
@@ -189,17 +189,17 @@ impl CubeExecutor {
     pub(crate) fn ground_scc<'p>(
         &self,
         store: &mut Store,
-        current: &HashMap<Label, u32>,
+        current: &Lane<Label, u32>,
         scc: &Scc<'p>,
     ) -> Result<Grounded<'p>, Refusal> {
         let arities = store.arity.clone();
-        let arity = |rel: RelId| arities.get(&rel).copied();
-        let nullary = scc.members.iter().find(|m| store.width_of(**m) == Some(0));
-        if let Some(&head) = nullary {
+        let arity = |rel: RelId| arities.get(rel).copied();
+        let nullary = scc.members.iter().find(|&m| store.width_of(m) == Some(0));
+        if let Some(head) = nullary {
             if scc.recursive {
                 return Err(Refusal::RecursiveTruth(head));
             }
-            let mut truth = store.truths.get(&head).copied().unwrap_or(false);
+            let mut truth = store.truths.get(head).copied().unwrap_or(false);
             for (_, body) in &scc.rules {
                 // Every rule is evaluated: a rule that is refused refuses the
                 // head, whatever the others say.
@@ -223,7 +223,7 @@ impl CubeExecutor {
     fn ground(
         &self,
         store: &mut Store,
-        current: &HashMap<Label, u32>,
+        current: &Lane<Label, u32>,
         node: &RirNode,
         arity: &dyn Fn(RelId) -> Option<usize>,
     ) -> Result<Option<RirNode>, Refusal> {
@@ -335,16 +335,16 @@ impl CubeExecutor {
     fn holds(
         &self,
         store: &mut Store,
-        current: &HashMap<Label, u32>,
+        current: &Lane<Label, u32>,
         node: &RirNode,
     ) -> Result<bool, Refusal> {
         let arities = store.arity.clone();
-        let arity = |rel: RelId| arities.get(&rel).copied();
+        let arity = |rel: RelId| arities.get(rel).copied();
         match node {
             RirNode::Unit => return Ok(true),
             RirNode::Scan { rel } if arity(*rel) == Some(0) => {
                 let l = self.label(*rel)?;
-                return store.truths.get(&l).copied().ok_or(Refusal::NoTruth(l));
+                return store.truths.get(l).copied().ok_or(Refusal::NoTruth(l));
             }
             // Dropping or computing columns keeps the number of rows zero or
             // not zero.
@@ -365,7 +365,7 @@ impl CubeExecutor {
                 Some(n) => self.holds(store, current, &n),
             };
         }
-        if let Some(e) = self.rule_set(store, current, &BTreeSet::new(), node) {
+        if let Some(e) = self.rule_set(store, current, &Labels::default(), node) {
             let mask = store
                 .cube
                 .set_mask(&store.table, &e)
@@ -377,7 +377,7 @@ impl CubeExecutor {
                 return self.has_row(store, current, *rel, &cs);
             }
         }
-        self.prepare_negated(store, current, &BTreeSet::new(), node)?;
+        self.prepare_negated(store, current, &Labels::default(), node)?;
         // A conjunctive body: its projection to the two variables of one atom
         // has a pair exactly when the body has a witness.
         let resolve = |l: Label, _: usize| crate::lookup(current, l);
@@ -397,12 +397,12 @@ impl CubeExecutor {
     fn has_row(
         &self,
         store: &mut Store,
-        current: &HashMap<Label, u32>,
+        current: &Lane<Label, u32>,
         rel: RelId,
         constants: &[(usize, u32)],
     ) -> Result<bool, Refusal> {
         let l = self.label(rel)?;
-        if store.deferred.contains_key(&l) {
+        if store.deferred.has(l) {
             return Err(Refusal::Deferred(l, "read by a ground atom".to_string()));
         }
         let Some(&(col, v)) = constants.first() else {

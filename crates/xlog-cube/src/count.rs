@@ -13,11 +13,10 @@
 //! it at the result ([`Store::values`]); a rule may copy or select its rows,
 //! and any other rule reading it is refused by name.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-
 use xlog_core::AggOp;
 use xlog_ir::{ProjectExpr, RirNode};
 
+use crate::lanes::Lane;
 use crate::{ground, negation, Conjuncts, CubeExecutor, Label, Recipe, Refusal, Rows, Store, TILE};
 use lance_graph_xlog::cube::CubeRefusal;
 
@@ -143,14 +142,14 @@ impl CubeExecutor {
     pub(crate) fn value_scc(
         &self,
         store: &mut Store,
-        current: &HashMap<Label, u32>,
+        current: &Lane<Label, u32>,
         rules: &[(Label, &RirNode)],
-        produced: &BTreeMap<Label, Rows>,
+        produced: &Lane<Label, Rows>,
         read: Option<Label>,
-    ) -> Result<BTreeMap<Label, Rows>, Refusal> {
+    ) -> Result<Lane<Label, Rows>, Refusal> {
         let resolve = |l: Label, _: usize| crate::lookup(current, l);
-        let mut heads: BTreeMap<Label, Rows> = BTreeMap::new();
-        let mut values: BTreeMap<Label, Vec<bool>> = BTreeMap::new();
+        let mut heads: Lane<Label, Rows> = Lane::default();
+        let mut values: Lane<Label, Vec<bool>> = Lane::default();
         for &(head, body) in rules {
             let (rows, columns) = if let Some(l) = read {
                 self.copy_values(store, produced, body, Refusal::ReadsValue(l))?
@@ -161,15 +160,18 @@ impl CubeExecutor {
                 let rows = self.rule(store, &resolve, body)?;
                 (rows.into_iter().collect(), Vec::new())
             };
-            heads.entry(head).or_default().extend(rows);
-            let known = values.entry(head).or_default();
+            heads.at(head).extend(rows);
+            let known = values.at(head);
             known.resize(known.len().max(columns.len()), false);
             for (known, new) in known.iter_mut().zip(columns) {
                 *known |= new;
             }
         }
-        values.retain(|_, columns| columns.contains(&true));
-        store.values.extend(values);
+        for (head, columns) in values.into_iter() {
+            if columns.contains(&true) {
+                store.values.put(head, columns);
+            }
+        }
         Ok(heads)
     }
 
@@ -178,7 +180,7 @@ impl CubeExecutor {
     pub(crate) fn copy_values(
         &self,
         store: &Store,
-        produced: &BTreeMap<Label, Rows>,
+        produced: &Lane<Label, Rows>,
         body: &RirNode,
         refused: Refusal,
     ) -> Result<(Rows, Vec<bool>), Refusal> {
@@ -186,7 +188,7 @@ impl CubeExecutor {
             return Err(refused);
         };
         let l = self.label(rel)?;
-        let (Some(rows), Some(values)) = (produced.get(&l), store.values.get(&l)) else {
+        let (Some(rows), Some(values)) = (produced.get(l), store.values.get(l)) else {
             return Err(refused);
         };
         let columns = columns.unwrap_or_else(|| (0..values.len()).collect());
@@ -209,12 +211,12 @@ impl CubeExecutor {
         resolve: &crate::Resolve<'_>,
         c: &Counted,
     ) -> Result<Rows, Refusal> {
-        let mut kept: BTreeSet<Label> = BTreeSet::new();
+        let mut kept = None;
         c.body.visit_referenced_relations(&mut |rel| {
             let l = self.label(rel).ok();
-            kept.extend(l.filter(|l| store.deferred.contains_key(l)));
+            kept = kept.or(l.filter(|&l| store.deferred.has(l)));
         });
-        if let Some(&l) = kept.first() {
+        if let Some(l) = kept {
             return Err(Refusal::Deferred(l, "read by a count".to_string()));
         }
         // No substitution, so one recipe.

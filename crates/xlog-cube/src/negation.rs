@@ -22,11 +22,10 @@
 //! body's own pairs, the tile's unused positions least of all, can enter an
 //! answer.
 
-use std::collections::{BTreeSet, HashMap};
-
 use lance_graph_xlog::cube::{Atom, PairAnswer, PresenceAtom, SetExpr};
 use xlog_ir::{JoinType, ProjectExpr, RirNode};
 
+use crate::lanes::{Labels, Lane};
 use crate::{flatten_body, ground, CubeExecutor, Label, Recipe, Refusal, Store, TILE};
 use lance_graph_xlog::cube::CubeRefusal;
 
@@ -93,13 +92,13 @@ impl CubeExecutor {
     pub(crate) fn prepare_negated(
         &self,
         store: &mut Store,
-        current: &HashMap<Label, u32>,
-        members: &BTreeSet<Label>,
+        current: &Lane<Label, u32>,
+        members: &Labels,
         body: &RirNode,
     ) -> Result<(), Refusal> {
         let arities = store.arity.clone();
         // A body of another shape is refused, by name, where it is run.
-        let Ok(flat) = flatten_body(body, &|rel| arities.get(&rel).copied().unwrap_or(2)) else {
+        let Ok(flat) = flatten_body(body, &|rel| arities.get(rel).copied().unwrap_or(2)) else {
             return Ok(());
         };
         if flat.negated.is_empty() || self.rule_set(store, current, members, body).is_some() {
@@ -123,19 +122,19 @@ impl CubeExecutor {
             }
             let mut own = None;
             n.visit_referenced_relations(&mut |rel| {
-                own = own.or_else(|| self.label(rel).ok().filter(|l| members.contains(l)));
+                own = own.or_else(|| self.label(rel).ok().filter(|&l| members.has(l)));
             });
             if let Some(l) = own {
                 return Err(Refusal::NegatedMember(l));
             }
             let set = match vars.len() {
-                1 => self.rule_set(store, current, &BTreeSet::new(), n),
+                1 => self.rule_set(store, current, &Labels::default(), n),
                 2 => None,
                 k => return Err(Refusal::NegatedWidth(k)),
             };
             let stored = match n {
                 RirNode::Scan { rel } if !diagonal => {
-                    store.live(current).get(&self.label(*rel)?).copied()
+                    store.live(current).get(self.label(*rel)?).copied()
                 }
                 _ => None,
             };
@@ -156,7 +155,7 @@ impl CubeExecutor {
                         let id = store.cube.add_set(&store.table, &ids);
                         Negated::Set(SetExpr::Set(id.map_err(Refusal::Cube)?))
                     } else {
-                        let id = store.add(&rows.into_iter().collect());
+                        let id = store.add(&crate::refs(&rows));
                         let id = id.map_err(Refusal::Cube)?;
                         Negated::Pair(id.ok_or(Refusal::NegatedWidth(vars.len()))?)
                     }

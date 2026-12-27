@@ -479,19 +479,42 @@ fn a_diagonal_join_side_is_refused() {
     assert_eq!(report.refused.len(), 1, "{report:?}");
 }
 
-/// Pairs given for a three-column relation are refused by name. Read as "no
+/// Anything but three columns given for `t` is refused by name. Read as "no
 /// rows were given", they would make the relation silently empty.
 #[test]
 fn rows_of_the_wrong_width_are_refused() {
-    let mut c = Compiler::new();
-    let plan = c.compile("d(X) :- t(X,Y,X).").expect("compile");
-    let mut ex = CubeExecutor::new();
-    for (name, id) in c.rel_ids() {
-        ex.register_relation(*id, name);
+    type Put = fn(&mut CubeExecutor);
+    let puts: [Put; 4] = [
+        |ex| ex.put_relation("t", &[(1, 1)]),
+        |ex| ex.put_set("t", &[1]),
+        |ex| ex.put_truth("t", true),
+        |ex| ex.put_rows("t", 4, &[&[1, 1, 1, 1]]),
+    ];
+    for put in puts {
+        let mut c = Compiler::new();
+        let plan = c.compile("d(X) :- t(X,Y,X).").expect("compile");
+        let mut ex = CubeExecutor::new();
+        for (name, id) in c.rel_ids() {
+            ex.register_relation(*id, name);
+        }
+        put(&mut ex);
+        assert_eq!(
+            ex.execute_plan(&plan).unwrap_err(),
+            PlanRefusal::RowWidth("t".to_string())
+        );
     }
-    ex.put_relation("t", &[(1, 1)]);
-    assert_eq!(
-        ex.execute_plan(&plan).unwrap_err(),
-        PlanRefusal::RowWidth("t".to_string())
-    );
+}
+
+/// FAILS IF: rows a host puts come back in another order than sorted, or a
+/// repeated row comes back twice.
+#[test]
+fn put_rows_come_back_in_order_and_once() {
+    let mut ex = CubeExecutor::new();
+    ex.put_relation("e", &[(2, 1), (1, 2), (2, 1)]);
+    ex.put_set("s", &[7, 3, 7]);
+    ex.put_rows("t", 3, &[&[2, 0, 0], &[1, 9, 9], &[2, 0, 0]]);
+    let rows = |name| ex.relation(name).expect("put");
+    assert_eq!(rows("e"), [[1, 2], [2, 1]]);
+    assert_eq!(rows("s"), [[3], [7]]);
+    assert_eq!(rows("t"), [[1, 9, 9], [2, 0, 0]]);
 }

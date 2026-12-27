@@ -117,6 +117,29 @@ fn the_columns_of_one_row_stay_together() {
     assert_eq!(rows(&ex, "same"), set(&[[1, 10], [2, 10], [3, 11]]));
 }
 
+/// Rows are named by map positions, filled with ids the program does not use.
+/// They are taken from the top of the range, where these ids lie.
+#[test]
+fn ids_at_the_top_of_the_range_join() {
+    let src = r#"
+        pred t(u32, u32, u32). pred e(u32, u32). pred h(u32, u32, u32).
+        h(A, B, D) :- t(A, B, C), e(C, D).
+    "#;
+    const TOP: u32 = u32::MAX;
+    let ex = run(
+        src,
+        &[("e", &[(TOP, TOP - 1), (7, TOP - 200)])],
+        &[(
+            "t",
+            &[[TOP - 1, TOP - 200, TOP], [TOP - 2, 5, 7], [1, 2, 3]],
+        )],
+    );
+    assert_eq!(
+        rows(&ex, "h"),
+        set(&[[TOP - 1, TOP - 200, TOP - 1], [TOP - 2, 5, TOP - 200]])
+    );
+}
+
 /// Columns no other atom names: dropped where only existence is asked, and
 /// one row each where the head keeps them. A repeated row counts once.
 #[test]

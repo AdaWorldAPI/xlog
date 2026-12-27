@@ -252,6 +252,17 @@ fn a_demanded_recipe_head_is_built() {
     assert_eq!(rep.stats.rows_materialized, 3);
 }
 
+/// FAILS IF: a head outside the demand loses the facts put for it. A head with
+/// facts is built, so its reader joins them too.
+#[test]
+fn facts_put_for_an_undemanded_head_reach_its_reader() {
+    let pairs: &[(&str, &[(u32, u32)])] =
+        &[("e", &[(1, 2), (2, 3), (3, 4), (4, 5)]), ("q", &[(9, 1)])];
+    let (ex, rep) = run_demanded(TWO_HOP, pairs, &["r"]);
+    assert_eq!(rows(&ex, "r"), set(&[[1, 4], [2, 5], [9, 2]]));
+    assert!(rep.undecoded.is_empty(), "{:?}", rep.undecoded);
+}
+
 /// FAILS IF: an undemanded head that a recursive reader must add to the cube
 /// is added without its rows. It is decoded then, from its recipes.
 #[test]
