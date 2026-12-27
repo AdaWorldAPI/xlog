@@ -214,7 +214,7 @@ impl Computed<'_> {
 
 impl CubeExecutor {
     /// The type of each column of a body, where its relations are declared.
-    fn column_types(&self, store: &Store, n: &RirNode) -> Vec<Option<ScalarType>> {
+    pub(crate) fn column_types(&self, store: &Store, n: &RirNode) -> Vec<Option<ScalarType>> {
         let project = |types: Vec<Option<ScalarType>>, columns: &[ProjectExpr]| {
             let of = |c: &ProjectExpr| match c {
                 ProjectExpr::Column(c) => types.get(*c).copied().flatten(),

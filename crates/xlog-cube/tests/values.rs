@@ -486,18 +486,23 @@ fn an_order_across_two_atoms() {
     );
 }
 
-/// The keys of a counting head are ids. A selection that reads them as other
-/// values, or orders them against a count, is refused.
+/// The keys of a counting head are ids of values, its counts are numbers.
 #[test]
-fn a_selection_of_counts_compares_numbers_only() {
-    for filter in ["X > 1.5", "X > 1.5, C >= 1"] {
-        let src =
-            format!("pred e(f64, u32). n(X, count(I)) :- e(X, I). q(X, C) :- n(X, C), {filter}.");
-        let rows = vec![vec![ConstValue::F64(2.5), ConstValue::U32(4)]];
-        let (_, report) = try_run(&src, &[("e", &[F64, U32], rows)]);
-        let why: Vec<String> = report.refused.iter().map(|r| r.1.to_string()).collect();
-        assert_eq!(why.len(), 1, "{src}");
-        assert!(why[0].contains("count"), "{why:?}");
+fn a_selection_of_counts() {
+    let (n, v) = (ConstValue::U32, ConstValue::F64);
+    let e = [(2.5, 4), (2.5, 5), (0.5, 4), (3.5, 4)];
+    let e: Vec<_> = e.iter().map(|&(x, i)| vec![v(x), n(i)]).collect();
+    for (filter, want) in [
+        ("X > 1.5", vec![(2.5, 2), (3.5, 1)]),
+        ("X > 1.5, C >= 2", vec![(2.5, 2)]),
+    ] {
+        check(
+            &format!("pred e(f64, u32). n(X, count(I)) :- e(X, I). q(X, C) :- n(X, C), {filter}."),
+            &[("e", &[F64, U32], e.clone())],
+            want.iter()
+                .map(|&(x, c)| vec![v(x), ConstValue::U64(c)])
+                .collect(),
+        );
     }
 }
 
