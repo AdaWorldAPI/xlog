@@ -557,6 +557,9 @@ struct Store {
     ordered: [Option<[u32; 2]>; values::TYPES],
     /// The values the ids stand for.
     read: Values,
+    /// How many values [`Self::read`] named when those sets were made. A new
+    /// value may get an id the map already holds for another type.
+    compared: usize,
     /// The comparisons of the plan's rules, and the types they order: what
     /// the sets above are made for.
     filters: Conjuncts,
@@ -648,7 +651,8 @@ impl Store {
     }
 
     /// Append `ids` the map does not hold to it. No id moves, so the cube's
-    /// relations stay as they are; the sets over all ids are made again.
+    /// relations stay as they are; the sets over all ids are made again, and
+    /// those that compare values also when only a value is new.
     fn hold(&mut self, ids: impl Iterator<Item = u32>) -> Result<(), Refusal> {
         let mut globals = self.globals().map_err(Refusal::Cube)?.to_vec();
         let held = globals.len();
@@ -663,6 +667,8 @@ impl Store {
         }
         if globals.len() > held {
             self.extend(&globals).map_err(Refusal::Cube)?;
+        } else if self.read.named() > self.compared {
+            self.compare_again().map_err(Refusal::Cube)?;
         }
         Ok(())
     }
@@ -697,11 +703,17 @@ impl Store {
         let map = LocalMap::prepare(Width::W256, globals).map_err(CubeRefusal::Domain)?;
         self.table.advance(1, 1, vec![(TILE, Some(map))]);
         self.cube.rebase(&self.table, &self.table.seal())?;
-        self.lowest = Default::default();
-        self.ordered = [None; values::TYPES];
         if self.universe.take().is_some() {
             self.add_universe()?;
         }
+        self.compare_again()
+    }
+
+    /// Make the comparison sets over the ids and values there are now.
+    fn compare_again(&mut self) -> Result<(), CubeRefusal> {
+        self.lowest = Default::default();
+        self.ordered = [None; values::TYPES];
+        self.compared = self.read.named();
         self.add_filters()
     }
 
@@ -1334,6 +1346,7 @@ impl CubeExecutor {
             lowest: Default::default(),
             ordered: [None; values::TYPES],
             read: self.read.clone(),
+            compared: self.read.named(),
             filters: Conjuncts::default(),
             order_types: Vec::new(),
             nothing: None,

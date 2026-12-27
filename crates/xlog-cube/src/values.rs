@@ -88,6 +88,11 @@ pub(crate) struct Values {
 }
 
 impl Values {
+    /// How many values are named by their place.
+    pub(crate) fn named(&self) -> usize {
+        self.i64s.len() + self.f64s.len()
+    }
+
     /// The value the id `id` stands for in a column of type `t`; `None` for an
     /// id no value of that type has.
     pub(crate) fn read(&self, id: u32, t: ScalarType) -> Option<ArithmeticValue> {

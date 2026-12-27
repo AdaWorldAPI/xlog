@@ -452,3 +452,33 @@ fn values_of_the_wrong_kind_are_refused() {
     });
     assert!(why.is_some_and(|w| w.contains("the expression is no F64")));
 }
+
+/// A computed float may get an id the map already holds for a number: here
+/// 4.0 is the second float and 1 is a key. The order is made again for it.
+#[test]
+fn a_new_value_under_an_id_the_map_holds() {
+    let v = ConstValue::F64;
+    let p: Table = ("p", &[U32, F64], vec![vec![ConstValue::U32(1), v(2.0)]]);
+    let ex = run(
+        "pred p(u32, f64).
+         s(X, Y, V) :- p(X, Y), V is Y + Y.
+         r(X) :- s(X, Y, V), Y < V.
+         c(X) :- s(X, Y, V), V > 3.0.",
+        &[p],
+    );
+    assert_eq!(ids(&ex, "r"), [[1]]);
+    assert_eq!(ids(&ex, "c"), [[1]]);
+}
+
+/// A computed column nobody reads is computed all the same.
+#[test]
+fn a_computed_column_nobody_reads() {
+    let p = ("p", &[U32, U32][..], numbers(&[&[1, 2], &[1, 3], &[4, 0]]));
+    let ex = run(
+        "pred p(u32, u32). q(X) :- p(X, Y), Z is X + Y.
+         w(X, Y) :- p(X, Y), Z is Y * Y, W is Z + X.",
+        &[p],
+    );
+    assert_eq!(ids(&ex, "q"), [[1], [4]]);
+    assert_eq!(ids(&ex, "w"), [[1, 2], [1, 3], [4, 0]]);
+}
