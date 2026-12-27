@@ -80,6 +80,11 @@
 //! on them. A computed value the map does not hold is appended to it, so it
 //! joins and recurses like any other.
 //!
+//! A zero-column body is `Unit` (`{()}`, one row of no columns), so a ground
+//! constraint's `__xlog_constraint_N(1)` derives its row when its body has a
+//! row. An ILP `TensorMaskedJoin` derives an empty head: the cube registers
+//! no ILP mask, and without one XLOG's own executor is a no-op.
+//!
 //! A body may hold negated atoms over relations of earlier components, with
 //! at most two free variables each (the `negation` module). A negated member
 //! of the rule's own recursive SCC is refused.
@@ -2041,6 +2046,13 @@ impl CubeExecutor {
         resolve: &Resolve<'_>,
         body: &RirNode,
     ) -> Result<Vec<Vec<u32>>, Refusal> {
+        // An ILP tensor-masked join: the cube registers no ILP mask, and
+        // without one XLOG's own executor is a no-op deriving an empty head.
+        // `rel_index` is the tensor's dimension table, not body atoms, so the
+        // behaviour check below does not apply to it.
+        if matches!(body, RirNode::TensorMaskedJoin { .. }) {
+            return Ok(Vec::new());
+        }
         // A body reading behaviour is refused as such, whatever its shape:
         // the reason must not depend on which shape check runs first.
         let mut word = None;
@@ -2104,6 +2116,7 @@ impl CubeExecutor {
             }
         }
         match body {
+            RirNode::Unit => Ok(truth_rows(true)),
             RirNode::Scan { .. } | RirNode::Filter { .. } => self.single(store, resolve, body),
             // Two columns of a wide relation kept as recipes: run them. A
             // wide head with no recipes, or a projection keeping another
