@@ -82,8 +82,10 @@
 //!
 //! A zero-column body is `Unit` (`{()}`, one row of no columns), so a ground
 //! constraint's `__xlog_constraint_N(1)` derives its row when its body has a
-//! row. An ILP `TensorMaskedJoin` derives an empty head: the cube registers
-//! no ILP mask, and without one XLOG's own executor is a no-op.
+//! row. An ILP `TensorMaskedJoin` derives an empty head ONLY under the
+//! no-mask invariant: xlog-cube registers no ILP masks, and without one
+//! XLOG's own executor is a no-op. If mask registration is introduced later,
+//! this admission must be gated on the mask being absent, never assumed.
 //!
 //! A body may hold negated atoms over relations of earlier components, with
 //! at most two free variables each (the `negation` module). A negated member
@@ -2046,10 +2048,16 @@ impl CubeExecutor {
         resolve: &Resolve<'_>,
         body: &RirNode,
     ) -> Result<Vec<Vec<u32>>, Refusal> {
-        // An ILP tensor-masked join: the cube registers no ILP mask, and
-        // without one XLOG's own executor is a no-op deriving an empty head.
-        // `rel_index` is the tensor's dimension table, not body atoms, so the
-        // behaviour check below does not apply to it.
+        // INVARIANT (no-mask admission): xlog-cube registers NO ILP masks
+        // today, so under XLOG's executor semantics (node_dispatch: a missing
+        // mask yields an empty buffer) an unmasked TensorMaskedJoin is a no-op
+        // deriving an empty head with its declared schema. `rel_index` is the
+        // tensor's dimension table, not body atoms, so the behaviour check
+        // below does not apply to it.
+        // BOUNDARY: if ILP mask registration is ever added to the cube, this
+        // early return must be conditioned on mask lookup finding no mask for
+        // the join's mask name; a registered mask must execute (or explicitly
+        // refuse), never silently derive an empty head.
         if matches!(body, RirNode::TensorMaskedJoin { .. }) {
             return Ok(Vec::new());
         }
