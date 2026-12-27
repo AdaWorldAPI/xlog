@@ -1180,14 +1180,8 @@ mod tests {
 
     #[test]
     fn plan_expressions_agree_with_the_ast_evaluator() {
-        let values = [
-            ArithmeticValue::I64(-7),
-            ArithmeticValue::I64(0),
-            ArithmeticValue::I64(3),
-            ArithmeticValue::I64(i64::MAX),
-        ];
         let column = |index: usize| Box::new(Expr::Column(index));
-        let name = |name: &str| Box::new(ArithExpr::Variable(name.to_string()));
+        let literal = |value: i64| Box::new(ArithExpr::Integer(value.into()));
         type Plan = fn(Box<Expr>, Box<Expr>) -> Expr;
         type Ast = fn(Box<ArithExpr>, Box<ArithExpr>) -> ArithExpr;
         let operations: [(Plan, Ast); 8] = [
@@ -1200,18 +1194,16 @@ mod tests {
             (Expr::Max, ArithExpr::Max),
             (Expr::Pow, ArithExpr::Pow),
         ];
-        for left in &values {
-            for right in &values {
-                let bindings = HashMap::from([
-                    ("l".to_string(), left.clone()),
-                    ("r".to_string(), right.clone()),
-                ]);
+        let values = [-7, 0, 3, i64::MAX];
+        for left in values {
+            for right in values {
                 let row = [left, right];
                 for (plan, ast) in operations {
                     let plan = plan(column(0), column(1));
-                    let ast = ast(name("l"), name("r"));
-                    let got = evaluate_plan_expression(&plan, |i| Ok(row[i].clone())).unwrap();
-                    let want = evaluate_arithmetic_expression(&ast, &bindings).unwrap();
+                    let ast = ast(literal(left), literal(right));
+                    let got = evaluate_plan_expression(&plan, |i| Ok(ArithmeticValue::I64(row[i])));
+                    let got = got.unwrap();
+                    let want = evaluate(&ast).unwrap();
                     assert_eq!(format!("{got:?}"), format!("{want:?}"), "{plan:?}");
                 }
             }
