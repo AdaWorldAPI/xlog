@@ -6,10 +6,13 @@
 //! allocations and no per-row `Vec` heap allocations inside the arena; owned
 //! `Vec<u32>` rows are materialized only where a caller consumes by value.
 //!
-//! Semantics: a derived relation's rows are a set (each tuple present once, in
-//! deterministic lexicographic order). Multiplicity of *body variable
-//! bindings* is a separate concern owned by aggregate evaluation (`count.rs`
-//! via cube pair counts), never by duplicating head rows here.
+//! Boundary only: this arena is a materialized download/decode buffer for the
+//! host-facing row view, never a multiplicity or correlation carrier. In DR³,
+//! multiplicity and cross-column correlation are carried by register-contract
+//! coordinate addressing (row-ordinal positions binding parallel column lanes,
+//! addressed per tile coordinate as `ordinal * 256 + local`) -- not by bag row
+//! counts and not by payload deduplication. Position-addressed n-ary lanes in
+//! the cube (`add_nary_relation`) remain the place correlation lives.
 
 /// A set of equal-width rows stored in a contiguous, lexicographically sorted
 /// and deduplicated `u32` buffer.
