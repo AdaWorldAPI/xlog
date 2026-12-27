@@ -1,0 +1,65 @@
+{
+  "separator_counterexample": {
+    "S1": {
+      "matching_row_ordinals": 1,
+      "distinct_projected_positions": 1
+    },
+    "S2": {
+      "matching_row_ordinals": 2,
+      "distinct_projected_positions": 2
+    },
+    "S3": {
+      "matching_row_ordinals": 2,
+      "distinct_projected_positions": 1
+    },
+    "pair_plane_presence_identical": true,
+    "conclusion": "pair presence bit collapses coordinate-position information; multiplicity for a consumer is matching coordinate ordinals / bound positions under register law, and choosing its carrier depends on consumer projection and operation closure"
+  },
+  "five_cases_classification": {
+    "address_scan_unprojected": [
+      1,
+      "implicit in addressing: consumer reads coordinate positions directly"
+    ],
+    "projected_mask_read": [
+      2,
+      "recoverable by masked fold: popcount / CountPlanes row masks on demand"
+    ],
+    "law_derived_extent": [
+      3,
+      "reconstructible through registered law (e.g. extent K and zero-point law #2530 K*za*zb)"
+    ],
+    "nonlinear_stateful_continuation": [
+      4,
+      "required as intermediate computational state: consumer's next step is a function of accumulated state"
+    ],
+    "repeated_high_q": [
+      5,
+      {
+        "maintain_path_per_unit_time": 16.0,
+        "fold_on_read_path": 600.0,
+        "breakeven_uses_per_change": 5.084745762711864
+      }
+    ],
+    "repeated_low_q": [
+      2,
+      {
+        "maintain_path_per_unit_time": 602.0,
+        "fold_on_read_path": 120.0,
+        "breakeven_uses_per_change": 5.084745762711864
+      }
+    ]
+  },
+  "demand_makes_maintenance_more_expensive": {
+    "n_positions": 10000,
+    "n_consumers": 16,
+    "demand_seed_fraction": 0.01,
+    "mean_restricted_closure_fraction": 0.9999,
+    "pairwise_cone_overlap": 1.0,
+    "mean_base_change_touch_fraction": 0.999905,
+    "cost_units_per_change_unrestricted_maintained": 10399.010000000002,
+    "cost_units_per_change_all_demands_maintained": 557691.2732972,
+    "ratio_demand_over_unrestricted": 53.629265987550724,
+    "finding": "narrow Magic Sets demand cones (1% seeds) close over a large fraction of positions and overlap; maintaining all of them under changes multiplies work by consumer count plus semi-join/rebase overhead while unrestricted maintained + demand-probe touches each changed position once. Restriction still preserves answers; it loses on maintenance economics at high change-to-query ratio and many concurrent consumers.",
+    "answers_exact_on_all_cones": true
+  }
+}

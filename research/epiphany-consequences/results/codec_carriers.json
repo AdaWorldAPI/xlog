@@ -1,0 +1,73 @@
+{
+  "reachability_presence": {
+    "verdict": "preserve_exact",
+    "carrier": "presence bitplanes (boolean OR / AND-NOT); codecBF16 value lane never carries coordinates",
+    "nonzero_pairs_after_4_hops": 192340
+  },
+  "exact_counts_digit_planes": {
+    "verdict": "preserve_exact_only_in_integer_limb_planes_with_declared_carry_bounds",
+    "our_bf16_single_limb_byte_product_exact_share": 0.13805,
+    "our_bf16_single_limb_byte_product_wrong_share": 0.86195,
+    "tiny_pictures_reported_bf16_Mn_wrong_share": 0.863,
+    "our_limb_chain_4_hops_exact": true,
+    "max_limb_bytes_after_4_hops": 3,
+    "note": "Limb width domain is Tiny Pictures' exact integer multiplicity/weight domain (byte bounds & distinct-member bounds), distinct from register address multiplicity. Weights/counts never ride in BF16 value limbs."
+  },
+  "weighted_sums_homogeneous": {
+    "verdict": "preserve_structure_needs_precision_budget_on_S",
+    "merge_pair_rule": "(S, W) = (sum w*v, sum w); merge by component addition; normalize S/W on read (never store proportions)",
+    "reassociated_block_mean_rel_error_f64": 0.0,
+    "bf16_stored_S_max_rel_error_vs_unrounded_S": 0.001408700306794825,
+    "condition": "homogeneous pair closes under additive merge; codecBF16 on S loses up to measured relative error -> exact contract or moment consumers must keep S in wider/exact accumulator (like Tiny Pictures int64 outer accumulator), or accept declared tolerance"
+  },
+  "moments_power_sums": {
+    "verdict": "preserve_with_rebased_origin_and_declared_rounding_condition",
+    "true_variance": 0.010032092190438975,
+    "uncentered_f64_power_sum_variance_abs_err": 2.8053774581149327e-13,
+    "uncentered_bf16_carrier_variance": 25.417482239998208,
+    "uncentered_bf16_relative_err": 2532.617291139149,
+    "rebased_bf16_carrier_variance_abs_err": 1.1966403311025609e-05,
+    "two_origin_exact_shift_merge_var_error": 0.0,
+    "shift_closure_theorem": "CR-073: a readout family survives a change of origin iff closed under shifts (polynomials, exponentials, harmonics); raw uncentered S1,S2 rounded in BF16 destroy small variance near large mean even though shift-closure holds algebraically"
+  },
+  "softmax_mass": {
+    "verdict": "preserve_only_for_fixed_or_additive_query_logits_with_declared_common_shift",
+    "common_shift_rescale_rel_err": 0.0,
+    "unrescaled_different_local_max_rel_err": 0.23245734339330792,
+    "additive_logit_query_factor_cancels_exact_err": 2.7755575615628914e-17,
+    "sqrt_amplitude_dictionary_8bit_mean_parity_our_seeds": 0.999375,
+    "sqrt_amplitude_dictionary_8bit_max_abs_diff_our_seeds": 1.0,
+    "bilinear_query_condition": "for q.k logits, denominator depends on query and cannot cancel; fixed-query or linear-kernel phi(q)phi(k) mass is mergeable, general changing-query full softmax is not bounded mergeable (CR-003/005/018/073)",
+    "common_shift_merge_exact_rel_err_vs_direct_half_mass": 0.0
+  },
+  "relu_prelu_sign_partitions": {
+    "verdict": "preserve_with_declared_group_key_and_rounding_point",
+    "shared_slope_two_moments_abs_err": 0.0,
+    "heterogeneous_slope_two_moments_wrong_abs_err": 76060.20000000019,
+    "folded_weight_table_parity_vs_round_once_at_output": 0.97285,
+    "folded_weight_table_parity_vs_round_after_prelu": 0.5562,
+    "rule": "group by every column any consumer reads (value alone insufficient when target, slope or optimizer state differs \u2014 XLOG EXO-666 rule); bit parity with a reference requires declaring where the reference rounds (CR-018/CR-073)"
+  },
+  "rotation_relative_angular": {
+    "verdict": "preserve_with_relative_phase_addressing_and_declared_rotation_carrier_precision",
+    "rope_dot_depends_only_on_relative_m_minus_n_max_err_f64": 2.220446049250313e-16,
+    "bf16_rotated_coordinates_dot_max_rel_err": 0.041693752089829866,
+    "condition": "address phase as relative offset (m - n) (harmonics are shift-closed per CR-073; rotation preserves norms); factoring 2D rotation into rank-1 scalar products is what breaks low-rank carriers, not relative addressing"
+  },
+  "counterfactual_worlds": {
+    "verdict": "preserve_with_world_masked_sparse_signed_entries_applied_each_hop_and_source_ledger_on_rebase",
+    "our_synthetic_shared_change_entries": 12,
+    "expanded_per_world_entries": 109,
+    "world_mask_dedup_compression_ratio": 9.083,
+    "world_mask_application_bitwise_exact_vs_per_world_matrices": true,
+    "negative_control_first_hop_only_wrong_cells": 2993,
+    "tiny_pictures_real_map_entry_overlap_cited": "Tiny Pictures measured 2,304 change slots across 16 real states are only 227 distinct entries (their measurement, not rerun here) \u2014 supports one entry + world mask; in our synthetic inheritance scopes, 12 shared entries replace expanded per-world lists and match bitwise",
+    "answer_to_tiny_pictures_question": "In relational continuation terms, a change entry is a registered cause tuple (coordinate address + signed delta + validity scope). Two ThoughtGit lanes that assert the same causal input with the same content/version share the cause; the difference between lanes is the world mask (participation scope), NOT duplicate copies of the tuple. Caveat: only if basis/frame and scope version are identical \u2014 otherwise basis tag (SourceBasis) must separate them."
+  },
+  "n5_weak_channel_accumulation": {
+    "verdict": "bf16_sequential_accumulation_fails_pure_bf16_carrier_boundary",
+    "trials": 500,
+    "naive_sequential_bf16_accumulation_failed_N5_share": 0.438,
+    "implication": "BF16 storage blocks with FP32/int64 outer accumulation (Tiny Pictures' bounded-block pattern) are compatible with N5 only under declared block/carry bounds; pure sequential BF16 accumulation lets rounding noise corrupt a 1% weak channel in a large share of draws (share measured above on our emulation)."
+  }
+}

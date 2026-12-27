@@ -1,0 +1,11 @@
+{
+  "status": {
+    "presence_continuation": "ok",
+    "multiplicity_cases": "ok",
+    "codec_carriers": "ok",
+    "amendment_soa": "ok",
+    "consumers": "ok",
+    "synthesis": "ok"
+  },
+  "all_modules_completed": true
+}
