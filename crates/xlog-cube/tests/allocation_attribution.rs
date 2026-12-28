@@ -87,7 +87,7 @@ fn build(n: usize) -> (xlog_cube::CubeExecutor, xlog_ir::ExecutionPlan) {
 
 #[test]
 fn execution_and_download_allocation_boundaries() {
-    for n in [80usize, 160] {
+    for n in [80usize, 160, 256] {
         let (mut ex, plan) = build(n);
         ex.demand(&["r"]);
         reset();
@@ -130,6 +130,41 @@ fn execution_and_download_allocation_boundaries() {
             n, da, db, r_len
         );
 
+        // Downstream SCC joins the continued head but does not demand its rows.
+        let src_q = r#"
+            pred e(u32, u32). pred r(u32, u32). pred q(u32, u32).
+            r(X, Y) :- e(X, Y).
+            r(X, Z) :- r(X, Y), e(Y, Z).
+            q(X, Z) :- r(X, Y), e(Y, Z).
+        "#;
+        let mut cq = xlog_logic::Compiler::new();
+        let plan_q = cq.compile(src_q).expect("compile");
+        let mut ex_q = xlog_cube::CubeExecutor::new();
+        for (name, id) in cq.rel_ids() {
+            ex_q.register_relation(*id, name);
+        }
+        let e_q: Vec<(u32, u32)> = (0..n as u32 - 1).map(|i| (i, i + 1)).collect();
+        ex_q.put_relation("e", &e_q);
+        ex_q.demand(&["q"]);
+        reset();
+        let tq = Instant::now();
+        let rq = ex_q.execute_plan(&plan_q).expect("plan");
+        let q_ms = tq.elapsed().as_secs_f64() * 1e3;
+        let (qa, qra, qb, qpk) = metrics();
+        assert!(rq.refused.is_empty(), "{:?}", rq.refused);
+        let r_reingested = rq.reingested.iter().filter(|(h, _)| h == "r").count();
+        assert_eq!(r_reingested, 0, "{:?}", rq.reingested);
+        let q_rows = ex_q.relation("q").expect("q downloadable").len();
+        assert_eq!(q_rows, (n - 2) * (n - 1) / 2);
+        reset();
+        let r_rows = ex_q.relation("r").expect("r downloadable from plane").len();
+        let (ra_dl, _, rb_dl, _) = metrics();
+        assert_eq!(r_rows, (n * (n - 1)) / 2);
+        println!(
+            "PUBLIC_ALLOC {{\"boundary\":\"cross_scc_borrowed_plane\",\"n\":{},\"exec_fresh_allocs\":{},\"exec_reallocs\":{},\"exec_fresh_bytes\":{},\"exec_peak_live_delta\":{},\"exec_ms\":{:.4},\"q_rows\":{},\"r_reingested\":{},\"explicit_r_download_allocs\":{},\"explicit_r_download_bytes\":{}}}",
+            n, qa, qra, qb, qpk, q_ms, q_rows, r_reingested, ra_dl, rb_dl
+        );
+
         // Warm repeated execution on one executor instance.
         let (mut ex_w, plan_w) = build(n);
         ex_w.demand(&["r"]);
@@ -148,5 +183,38 @@ fn execution_and_download_allocation_boundaries() {
                 n, iter, wa, wra, wb, wpk, ms, rw.rounds, rw.stats.operand_words
             );
         }
+    }
+}
+
+/// N = 320 exceeds the single W256 tile's 256 coordinate positions: both the
+/// demanded closure and a borrowed cross-SCC consumer refuse with `Domain`
+/// rather than returning a partial closure.
+#[test]
+fn past_tile_positions_is_a_typed_domain_refusal() {
+    for downstream in [false, true] {
+        let (mut ex, plan) = if !downstream {
+            build(320)
+        } else {
+            let src = r#"
+                pred e(u32, u32). pred r(u32, u32). pred q(u32, u32).
+                r(X, Y) :- e(X, Y).
+                r(X, Z) :- r(X, Y), e(Y, Z).
+                q(X, Z) :- r(X, Y), e(Y, Z).
+            "#;
+            let mut c = xlog_logic::Compiler::new();
+            let plan = c.compile(src).expect("compile");
+            let mut ex = xlog_cube::CubeExecutor::new();
+            for (name, id) in c.rel_ids() {
+                ex.register_relation(*id, name);
+            }
+            let e: Vec<(u32, u32)> = (0..319u32).map(|i| (i, i + 1)).collect();
+            ex.put_relation("e", &e);
+            (ex, plan)
+        };
+        ex.demand(if downstream { &["q"] } else { &["r"] });
+        assert_eq!(
+            ex.execute_plan(&plan).err(),
+            Some(xlog_cube::PlanRefusal::Domain)
+        );
     }
 }

@@ -207,18 +207,35 @@ impl CubeExecutor {
         guards: &[Guard],
         demand: [u8; 2],
     ) -> Result<PairAnswer, Refusal> {
-        store
-            .cube
-            .body_pair_over(
-                &store.table,
-                &r.atoms,
-                &operands(guards),
-                r.k,
-                &r.distinct,
-                &r.restrict,
-                demand,
-            )
-            .map_err(Refusal::CubeBody)
+        match crate::resident_split(store, &r.atoms)? {
+            None => store
+                .cube
+                .body_pair_over(
+                    &store.table,
+                    &r.atoms,
+                    &operands(guards),
+                    r.k,
+                    &r.distinct,
+                    &r.restrict,
+                    demand,
+                )
+                .map_err(Refusal::CubeBody),
+            Some((atoms, mut member_planes)) => {
+                member_planes.extend(operands(guards));
+                store
+                    .cube
+                    .body_pair_over(
+                        &store.table,
+                        &atoms,
+                        &member_planes,
+                        r.k,
+                        &r.distinct,
+                        &r.restrict,
+                        demand,
+                    )
+                    .map_err(Refusal::CubeBody)
+            }
+        }
     }
 
     /// Per negated pair of `r`, the pairs the positive body has and the

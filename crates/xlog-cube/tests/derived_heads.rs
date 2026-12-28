@@ -288,10 +288,11 @@ fn an_undemanded_continued_head_unread_outside_its_component_stays_undecoded() {
     assert_eq!(rep.rounds, all.rounds);
 }
 
-/// FAILS IF: a continued head outside the demand is left undecoded although a
-/// rule in a later component joins its rows.
+/// FAILS IF: a later recipe join forces a continued head outside the demand
+/// to be added to the cube or decoded during execution, or the explicit
+/// download from its retained presence plane disagrees with the full answer.
 #[test]
-fn an_undemanded_continued_head_read_by_a_later_rule_is_decoded() {
+fn an_undemanded_continued_head_read_by_a_later_recipe_borrows_its_plane() {
     let src = r#"
         pred e(u32, u32).
         pred r(u32, u32).
@@ -301,10 +302,82 @@ fn an_undemanded_continued_head_read_by_a_later_rule_is_decoded() {
         q(X, Z) :- r(X, Y), e(Y, Z).
     "#;
     let e: &[(u32, u32)] = &[(1, 2), (2, 3), (3, 4), (4, 5)];
-    let (all_ex, _) = run(src, &[("e", e)]);
+    let (all_ex, all) = run(src, &[("e", e)]);
     let (ex, rep) = run_demanded(src, &[("e", e)], &["q"]);
     assert!(rep.refused.is_empty(), "{:?}", rep.refused);
     assert!(rep.undecoded.is_empty(), "{:?}", rep.undecoded);
+    assert!(
+        !reingested(&rep, "r"),
+        "r added to cube: {:?}",
+        rep.reingested
+    );
+    assert!(rep.stats.relations_added < all.stats.relations_added);
+    assert_eq!(rows(&ex, "q"), rows(&all_ex, "q"));
+    assert_eq!(rows(&ex, "r"), rows(&all_ex, "r"));
+}
+
+/// FAILS IF: a consumer that cannot read a borrowed plane (a negated atom
+/// over the continued head) gets a partial answer instead of materializing
+/// the plane once as a cube relation and joining the full answer.
+#[test]
+fn an_undemanded_continued_head_read_under_negation_is_materialized_lazily() {
+    let src = r#"
+        pred e(u32, u32). pred b(u32, u32).
+        pred r(u32, u32). pred q(u32, u32).
+        r(X, Y) :- e(X, Y).
+        r(X, Z) :- r(X, Y), e(Y, Z).
+        q(X, Y) :- r(X, Y), not b(X, Y).
+    "#;
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (3, 4), (4, 5)];
+    let b: &[(u32, u32)] = &[(2, 4), (3, 4)];
+    let (all_ex, _) = run(src, &[("e", e), ("b", b)]);
+    let (ex, rep) = run_demanded(src, &[("e", e), ("b", b)], &["q"]);
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert!(
+        reingested(&rep, "r"),
+        "expected lazy relation add: {:?}",
+        rep.reingested
+    );
+    assert!(rep.undecoded.is_empty());
+    assert_eq!(rows(&ex, "r"), rows(&all_ex, "r"));
+    assert_eq!(rows(&ex, "q"), rows(&all_ex, "q"));
+}
+
+/// FAILS IF: map growth between a borrowed-plane continuation and its reader
+/// leaves stale coordinates: every consumer and explicit download stays exact.
+#[test]
+fn borrowed_continued_planes_survive_map_growth_before_a_non_plane_reader() {
+    let src = r#"
+        pred e(u32, u32). pred v(u32, u32).
+        pred r(u32, u32). pred val(u32, u32). pred q(u32, u32).
+        r(X, Y) :- e(X, Y).
+        r(X, Z) :- r(X, Y), e(Y, Z).
+        val(X, Z) :- v(X, Y), Z is Y + X.
+        q(X, Y) :- r(X, Y), not val(X, Y).
+    "#;
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (3, 4), (4, 5)];
+    let v: &[(u32, u32)] = &[(10, 50), (11, 60), (13, 80)];
+    let typed_run = |demand: &[&str]| {
+        let mut c = Compiler::new();
+        let plan = c.compile(src).expect("compile");
+        let mut ex = CubeExecutor::new();
+        for (name, id) in c.rel_ids() {
+            ex.register_relation(*id, name);
+        }
+        for (name, schema) in c.schemas() {
+            let types: Vec<_> = schema.columns.iter().map(|col| col.1).collect();
+            ex.declare(name, &types);
+        }
+        ex.put_relation("e", e);
+        ex.put_relation("v", v);
+        ex.demand(demand);
+        let rep = ex.execute_plan(&plan).expect("plan");
+        (ex, rep)
+    };
+    let (all_ex, _) = typed_run(&["r", "val", "q"]);
+    let (ex, rep) = typed_run(&["q"]);
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert_eq!(rows(&ex, "val"), rows(&all_ex, "val"));
     assert_eq!(rows(&ex, "r"), rows(&all_ex, "r"));
     assert_eq!(rows(&ex, "q"), rows(&all_ex, "q"));
 }
@@ -324,6 +397,74 @@ fn an_undemanded_continued_head_with_host_facts_is_decoded() {
     let (ex, rep) = run_demanded(src, &[("e", e), ("r", &[(9, 9)])], &["e"]);
     assert!(rep.refused.is_empty(), "{:?}", rep.refused);
     assert!(rep.undecoded.is_empty(), "{:?}", rep.undecoded);
+    assert_eq!(rows(&ex, "r"), rows(&all_ex, "r"));
+}
+
+/// FAILS IF: a deferred recipe cached while borrowing a continued plane keeps
+/// a dangling operand after that head is materialized by another consumer.
+#[test]
+fn cached_recipe_operand_survives_later_materialization_of_borrowed_head() {
+    let src = r#"
+        pred e(u32, u32). pred f(u32, u32).
+        pred r(u32, u32). pred q(u32, u32). pred s(u32, u32).
+        r(X, Y) :- e(X, Y).
+        r(X, Z) :- r(X, Y), e(Y, Z).
+        q(X, Z) :- r(X, Y), f(Y, Z).
+        s(X, Y) :- q(X, Y), not r(X, Y).
+    "#;
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (3, 4), (4, 5)];
+    let f: &[(u32, u32)] = &[(2, 9), (3, 8)];
+    let (all_ex, _) = run(src, &[("e", e), ("f", f)]);
+    let (ex, rep) = run_demanded(src, &[("e", e), ("f", f)], &["s"]);
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert!(!rows(&ex, "s").is_empty(), "s is non-vacuous");
+    assert_eq!(rows(&ex, "s"), rows(&all_ex, "s"));
+    assert_eq!(rows(&ex, "r"), rows(&all_ex, "r"));
+}
+
+/// FAILS IF: map growth while a borrowed plane is only recipe-read leaves its
+/// rows unreachable from `relation`, or leaves cached recipes stale.
+#[test]
+fn borrowed_plane_rows_stay_downloadable_after_map_growth_without_materialization_retry() {
+    let src = r#"
+        pred e(u32, u32).
+        pred r(u32, u32). pred q(u32, u32). pred val(u32, u32).
+        r(X, Y) :- e(X, Y).
+        r(X, Z) :- r(X, Y), e(Y, Z).
+        q(X, Z) :- r(X, Y), e(Y, Z).
+        val(X, Z) :- q(X, Y), Z is Y + Y.
+    "#;
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (3, 4), (4, 5)];
+    let run_typed = |demand: &[&str]| {
+        let mut c = Compiler::new();
+        let plan = c.compile(src).expect("compile");
+        let mut ex = CubeExecutor::new();
+        for (name, id) in c.rel_ids() {
+            ex.register_relation(*id, name);
+        }
+        for (name, schema) in c.schemas() {
+            let types: Vec<_> = schema.columns.iter().map(|col| col.1).collect();
+            ex.declare(name, &types);
+        }
+        ex.put_relation("e", e);
+        ex.demand(demand);
+        let rep = ex.execute_plan(&plan).expect("plan");
+        (ex, rep)
+    };
+    let (all_ex, _) = run_typed(&["r", "q", "val"]);
+    let (ex, rep) = run_typed(&["val"]);
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert_eq!(rows(&ex, "val"), rows(&all_ex, "val"));
+    assert!(!rows(&ex, "val").is_empty(), "val non-vacuous");
+    assert!(
+        !reingested(&rep, "r"),
+        "no materialization retry: {:?}",
+        rep.reingested
+    );
+    assert!(
+        ex.relation("r").is_some(),
+        "r stayed downloadable after map growth"
+    );
     assert_eq!(rows(&ex, "r"), rows(&all_ex, "r"));
 }
 

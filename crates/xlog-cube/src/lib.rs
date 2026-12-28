@@ -202,9 +202,9 @@ pub struct Report {
     /// caller set a demand that excludes them; see `undecoded`.
     pub recipes: Vec<String>,
     /// Heads outside the caller's demand ([`CubeExecutor::demand`]) whose
-    /// rows were never built: recipe heads ran only as recipes inside their
-    /// readers, and continued binary members ran as presence planes without
-    /// a reader outside their component needing their rows.
+    /// rows were never built and whose presence planes are not retained for
+    /// download: recipe heads ran only as recipes inside their readers, and
+    /// continued binary members ran as planes unread outside their component.
     /// [`CubeExecutor::relation`] answers `None` for them.
     pub undecoded: Vec<String>,
     /// Recursive SCCs whose state stayed presence between rounds (the
@@ -417,6 +417,13 @@ pub struct CubeExecutor {
     /// Registered binary relations nobody supplied: empty, at intake.
     empty: Labels,
     out: Lane<Label, Vec<Vec<u32>>>,
+    /// Continued presence planes kept only for explicit external row
+    /// downloads through [`Self::relation`]: never read by body walks and
+    /// never valid outside `out_plane_globals` positions.
+    out_planes: Lane<Label, PairAnswer>,
+    /// Global ids indexed by position for `out_planes`, snapshotted under the
+    /// issue that produced those planes so later map changes cannot rebase it.
+    out_plane_globals: Vec<u64>,
     /// The column types of relations, by name ([`Self::declare`]).
     declared: Vec<(String, Vec<ScalarType>)>,
     /// The values the ids of the last plan stand for.
@@ -530,6 +537,15 @@ struct Store {
     binary: Lane<Label, Option<Vec<Recipe>>>,
     /// Derived binary heads kept as recipes and not added to the cube.
     deferred: Lane<Label, Vec<Recipe>>,
+    /// Continued binary members handed to later components as borrowed
+    /// presence planes, valid in the map issue they were derived under.
+    resident: Lane<Label, PairAnswer>,
+    /// Global-id rows converted from `resident` under the plane's own map
+    /// issue just before a map append advanced the issue.
+    resident_rows: Lane<Label, Vec<Vec<u32>>>,
+    /// Cube relation ids holding `resident_rows` after a map advance, reused
+    /// if a later consumer materializes that label into `current`.
+    resident_cube_ids: Lane<Label, u32>,
     /// One-column relations: stored sets, and the expressions of the heads
     /// routed so far. A one-column atom in a join body is a semijoin with
     /// its expression ([`Restrict`]).
@@ -700,19 +716,72 @@ impl Store {
         Ok(())
     }
 
+    /// Rewrite cached recipes' borrowed-operand atoms for `member` to its
+    /// registered cube relation id, once that relation exists in the cube.
+    fn rebind_member_recipes(&mut self, member: Label, cube_rel: u32) {
+        fn fix(rs: &mut [Recipe], member: Label, cube_rel: u32) {
+            for r in rs {
+                for a in r.atoms.iter_mut() {
+                    if continuation::member_of(a.rel) == Some(member) {
+                        a.rel = cube_rel;
+                    }
+                }
+            }
+        }
+        for lane in [&mut self.binary, &mut self.recipes] {
+            let keys: Vec<Label> = lane.iter().map(|(k, _)| k).collect();
+            for k in keys {
+                if let Some(Some(rs)) = lane.get_mut(k) {
+                    fix(rs, member, cube_rel);
+                }
+            }
+        }
+        let keys: Vec<Label> = self.deferred.iter().map(|(k, _)| k).collect();
+        for k in keys {
+            if let Some(rs) = self.deferred.get_mut(k) {
+                fix(rs, member, cube_rel);
+            }
+        }
+    }
+
     fn globals(&self) -> Result<&[u64], CubeRefusal> {
         let map = self.table.map(&self.table.seal(), TILE);
         Ok(map.map_err(CubeRefusal::Map)?.globals())
     }
 
     fn extend(&mut self, globals: &[u64]) -> Result<(), CubeRefusal> {
+        let mut saved_planes: Vec<(Label, Vec<Vec<u32>>)> = Vec::new();
+        if self.resident.iter().next().is_some() {
+            // Decode every borrowed plane under the issue it belongs to before
+            // advancing, so no consumer can read an expired coordinate frame.
+            let g = self
+                .table
+                .map(&self.table.seal(), TILE)
+                .map_err(CubeRefusal::Map)?
+                .globals()
+                .to_vec();
+            for (l, ans) in self.resident.iter() {
+                saved_planes.push((l, decode_rows(&g, ans)));
+            }
+            self.resident = Lane::default();
+        }
         let map = LocalMap::prepare(Width::W256, globals).map_err(CubeRefusal::Domain)?;
         self.table.advance(1, 1, vec![(TILE, Some(map))]);
         self.cube.rebase(&self.table, &self.table.seal())?;
         if self.universe.take().is_some() {
             self.add_universe()?;
         }
-        self.compare_again()
+        self.compare_again()?;
+        for (l, rows) in saved_planes {
+            // Add the global-id rows once in the new issue and point any
+            // cached recipes at that relation before the borrowed plane drops.
+            if let Some(id) = self.add(&refs(&rows))? {
+                self.resident_cube_ids.put(l, id);
+                self.rebind_member_recipes(l, id);
+            }
+            self.resident_rows.put(l, rows);
+        }
+        Ok(())
     }
 
     /// Make the comparison sets over the ids and values there are now.
@@ -1236,6 +1305,13 @@ impl CubeExecutor {
         if let Some(rows) = self.vocab.index_of(name).and_then(|l| self.out.get(l)) {
             return Some(rows.to_vec());
         }
+        if let Some(ans) = self
+            .vocab
+            .index_of(name)
+            .and_then(|l| self.out_planes.get(l))
+        {
+            return Some(decode_rows(&self.out_plane_globals, ans));
+        }
         let (_, given) = self.host.iter().find(|(n, _)| n == name)?;
         if let Some(ids) = &given.set {
             return Some(distinct(ids.iter().map(|&i| vec![i])));
@@ -1341,6 +1417,9 @@ impl CubeExecutor {
             recipes: Lane::default(),
             binary: Lane::default(),
             deferred: Lane::default(),
+            resident: Lane::default(),
+            resident_rows: Lane::default(),
+            resident_cube_ids: Lane::default(),
             exprs: Lane::default(),
             arity: plan.rel_arities.iter().map(|(&rel, &k)| (rel, k)).collect(),
             truths: Lane::default(),
@@ -1485,6 +1564,7 @@ impl CubeExecutor {
                     Some((m, rows))
                 })
                 .collect();
+            let mut resident_tried = Labels::default();
             let outcome = loop {
                 let holding: Labels = store.values.keys().collect();
                 let valued = self.reads_any(scc, &holding);
@@ -1579,9 +1659,12 @@ impl CubeExecutor {
                     match self.continuation(&store, &current, scc, &put) {
                         Some(c) => {
                             continued.extend(c.members());
-                            // A continued member outside the demand needs no
-                            // host rows unless a rule outside its component
-                            // reads it as a relation or the host seeded it.
+                            // Outside the demand and without host put facts,
+                            // a continued member never needs host rows for a
+                            // recipe reader: unread outside its component it
+                            // is skipped outright; read outside it lends its
+                            // final presence plane to those readers. Any
+                            // reader needing a cube relation decodes it lazily.
                             let mut read_outside = Labels::default();
                             if !undemanded.is_empty() {
                                 for rule in plan.rules_by_scc.iter().flatten() {
@@ -1598,23 +1681,36 @@ impl CubeExecutor {
                                     }
                                 }
                             }
+                            let mut resident = Labels::default();
                             let skip: Labels = c
                                 .members()
                                 .filter(|&m| {
-                                    undemanded.has(m) && !put.has(m) && !read_outside.has(m)
+                                    let outside_demand = undemanded.has(m) && !put.has(m);
+                                    if outside_demand && read_outside.has(m) {
+                                        resident.put(m);
+                                        false
+                                    } else {
+                                        outside_demand
+                                    }
                                 })
                                 .collect();
+                            let delivery = continuation::ContinuationDelivery { skip, resident };
                             let outcome = self.run_continuation(
                                 &mut store,
                                 &current,
                                 &c,
                                 &put,
-                                &skip,
+                                &delivery,
                                 &mut rounds,
                             );
                             if outcome.is_ok() {
-                                for m in skip.iter() {
+                                for m in delivery.skip.iter() {
                                     undecoded.put(m);
+                                }
+                                for m in delivery.resident.iter() {
+                                    // Never let a direct cube-relation reader
+                                    // see the empty stand-in left for m.
+                                    current.take(m);
                                 }
                             }
                             outcome
@@ -1634,6 +1730,40 @@ impl CubeExecutor {
                 // relation: add it, and run the SCC again.
                 let (l, why) = match &outcome {
                     Err(Refusal::Deferred(l, why)) => (*l, why.clone()),
+                    Err(Refusal::NotBinary(l))
+                        if store.resident.has(*l) || store.resident_rows.has(*l) =>
+                    {
+                        let l = *l;
+                        if resident_tried.has(l) {
+                            break outcome;
+                        }
+                        resident_tried.put(l);
+                        let decoded = match store.resident.take(l) {
+                            Some(ans) => {
+                                let g = store.globals().map_err(PlanRefusal::Cube)?;
+                                decode_rows(g, &ans)
+                            }
+                            None => store.resident_rows.take(l).unwrap_or_default(),
+                        };
+                        // This consumer cannot substitute a presence plane and
+                        // asked for a cube relation: decode once, register, and
+                        // answer the external download too (`undecoded` cleared).
+                        if let Some(id) = store.resident_cube_ids.take(l) {
+                            current.put(l, id);
+                        } else {
+                            store.keep(&mut current, l, &refs(&decoded))?;
+                        }
+                        if let Some(&id) = current.get(l) {
+                            store.rebind_member_recipes(l, id);
+                        }
+                        produced.put(l, decoded);
+                        undecoded.take(l);
+                        reingested.push((
+                            l,
+                            "read by a consumer that needs a cube relation".to_string(),
+                        ));
+                        continue;
+                    }
                     Err(Refusal::NotBinary(l)) if store.deferred.has(*l) => (
                         *l,
                         "read by a rule the cube's walk does not take".to_string(),
@@ -1712,6 +1842,16 @@ impl CubeExecutor {
                 }
             }
         }
+        for (l, rows) in std::mem::take(&mut store.resident_rows).into_iter() {
+            produced.put(l, rows);
+            undecoded.take(l);
+        }
+        self.out_planes = std::mem::take(&mut store.resident);
+        self.out_plane_globals = if self.out_planes.iter().next().is_some() {
+            store.globals().map_err(PlanRefusal::Cube)?.to_vec()
+        } else {
+            Vec::new()
+        };
         self.out = produced;
         self.read = store.read.clone();
 
@@ -2334,13 +2474,21 @@ impl CubeExecutor {
                 right_key,
                 output_columns,
                 ..
-            } if binds(left, *left_key) && binds(right, *right_key) => self.join(
-                store,
-                resolve,
-                (left, *left_key),
-                (right, *right_key),
-                output_columns,
-            ),
+            } if binds(left, *left_key)
+                && binds(right, *right_key)
+                && !matches!(left.as_ref(), RirNode::Scan { rel }
+                    if self.label(*rel).is_ok_and(|l| store.resident.has(l)))
+                && !matches!(right.as_ref(), RirNode::Scan { rel }
+                    if self.label(*rel).is_ok_and(|l| store.resident.has(l))) =>
+            {
+                self.join(
+                    store,
+                    resolve,
+                    (left, *left_key),
+                    (right, *right_key),
+                    output_columns,
+                )
+            }
             // A side filtered by more than a constant on its free column.
             RirNode::ChainJoin { .. } => {
                 let rs = self.recipes(store, resolve, body)?;
@@ -2707,10 +2855,17 @@ impl CubeExecutor {
                 }
                 let (a, b) = (class[offsets[i]], class[offsets[i] + 1]);
                 match choices[i] {
-                    None => atoms.push(Atom {
-                        rel: resolve(*label, i)?,
-                        vars: [var(a)?, var(b)?],
-                    }),
+                    None => {
+                        let rel = if negated.is_empty() && store.resident.has(*label) {
+                            continuation::member_operand(*label)
+                        } else {
+                            resolve(*label, i)?
+                        };
+                        atoms.push(Atom {
+                            rel,
+                            vars: [var(a)?, var(b)?],
+                        });
+                    }
                     Some(list) => {
                         let r = &list[pick[i]];
                         let [h0, h1] = r.head[..] else {
@@ -2915,9 +3070,8 @@ impl CubeExecutor {
                 keep.push(v);
             }
         }
-        let flat = store
-            .cube
-            .materialize_kept_over(
+        let built = match resident_split(store, atoms)? {
+            None => store.cube.materialize_kept_over(
                 &store.table,
                 atoms,
                 presence,
@@ -2925,8 +3079,21 @@ impl CubeExecutor {
                 &r.distinct,
                 &r.restrict,
                 &keep,
-            )
-            .map_err(Refusal::CubeBody)?;
+            ),
+            Some((cube_atoms, mut member_planes)) => {
+                member_planes.extend_from_slice(presence);
+                store.cube.materialize_kept_over(
+                    &store.table,
+                    &cube_atoms,
+                    &member_planes,
+                    r.k,
+                    &r.distinct,
+                    &r.restrict,
+                    &keep,
+                )
+            }
+        };
+        let flat = built.map_err(Refusal::CubeBody)?;
         let at: Vec<usize> = r
             .head
             .iter()
@@ -2968,19 +3135,7 @@ impl CubeExecutor {
             .table
             .map(&store.table.seal(), TILE)
             .map_err(|e| Refusal::Cube(CubeRefusal::Map(e)))?;
-        let g = map.globals();
-        let mut out = Vec::with_capacity(ans.pairs() as usize);
-        for (x, row) in ans.rows().chunks(ans.words()).enumerate() {
-            for (wi, &word) in row.iter().enumerate() {
-                let mut bits = word;
-                while bits != 0 {
-                    let y = wi * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    out.push(vec![g[x] as u32, g[y] as u32]);
-                }
-            }
-        }
-        Ok(out)
+        Ok(decode_rows(map.globals(), ans))
     }
 
     /// Two columns of a wide relation: the OR of the demanded projection of
@@ -3471,6 +3626,56 @@ fn sorted_difference(a: &[Vec<u32>], b: &[Vec<u32>]) -> Vec<Vec<u32>> {
             out.push(a[i].clone());
         }
         i += 1;
+    }
+    out
+}
+
+/// Borrowed presence operands for recipe atoms that read a continued member
+/// kept in `store.resident`, and the remaining cube relation atoms. `None`
+/// leaves the recipe's own slices untouched on the common path.
+type SplitRecipeAtoms<'a> = (Vec<Atom>, Vec<PresenceAtom<'a>>);
+
+pub(crate) fn resident_split<'a>(
+    store: &'a Store,
+    atoms: &[Atom],
+) -> Result<Option<SplitRecipeAtoms<'a>>, Refusal> {
+    if !atoms
+        .iter()
+        .any(|a| continuation::member_of(a.rel).is_some())
+    {
+        return Ok(None);
+    }
+    let mut cube_atoms = Vec::with_capacity(atoms.len());
+    let mut presence = Vec::new();
+    for a in atoms {
+        if let Some(m) = continuation::member_of(a.rel) {
+            let plane = store.resident.get(m).ok_or(Refusal::NotBinary(m))?;
+            presence.push(PresenceAtom {
+                plane: plane.into(),
+                vars: a.vars,
+            });
+        } else {
+            cube_atoms.push(*a);
+        }
+    }
+    Ok(Some((cube_atoms, presence)))
+}
+
+/// A presence projection's pairs as `[x, y]` global-id rows under `g`.
+fn decode_rows(g: &[u64], ans: &PairAnswer) -> Vec<Vec<u32>> {
+    if ans.words() == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(ans.pairs() as usize);
+    for (x, row) in ans.rows().chunks(ans.words()).enumerate() {
+        for (wi, &word) in row.iter().enumerate() {
+            let mut bits = word;
+            while bits != 0 {
+                let y = wi * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                out.push(vec![g[x] as u32, g[y] as u32]);
+            }
+        }
     }
     out
 }
