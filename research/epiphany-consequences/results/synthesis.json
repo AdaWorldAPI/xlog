@@ -1,0 +1,187 @@
+{
+  "scenarios": {
+    "presence_participation": {
+      "carrier": "presence plane over coordinate positions",
+      "elimination_class": "representation-native",
+      "strategy": "plane semi-naive (delta = F(P) andnot P); Magic Sets only when measured whole-path cost beats unrestricted maintenance",
+      "guards": [
+        "frame_issue (ForeignAnswer on cross-issue planes)",
+        "live vs intake presence on withdrawal"
+      ],
+      "reanchor_or_refusal": null,
+      "refused": false
+    },
+    "occurrence_from_presence_only_REFUSED": {
+      "carrier": "refuse",
+      "elimination_class": null,
+      "strategy": null,
+      "guards": [],
+      "reanchor_or_refusal": "pair presence bit collapsed coordinate positions: occurrence consumer cannot recover multiplicity from presence alone (S1/S2/S3 witness)",
+      "refused": true
+    },
+    "occurrence_masked_fold": {
+      "carrier": "row-ordinal masks / masked fold on read (or CountPlanes)",
+      "elimination_class": "sufficient-statistic reuse",
+      "strategy": "compute matching row ordinals under bound columns on read; never materialize bag-count relation upstream of set projection",
+      "guards": [],
+      "reanchor_or_refusal": null,
+      "refused": false
+    },
+    "zero_point_virtual": {
+      "carrier": "virtual (never materialized): gemm(a,b), row/col sums, integer extent law K*za*zb",
+      "elimination_class": "algebraic cancellation",
+      "strategy": "compute raw gemm + sums; combine in exact Z/2^32Z on demand",
+      "guards": [
+        "exact integer accumulator (never BF16 for K*za*zb)",
+        "zero-point semantics kept separate from Codec9 P/M planes"
+      ],
+      "reanchor_or_refusal": null,
+      "refused": false
+    },
+    "moments_rebased_chain_budget": {
+      "carrier": "origin-rebased mergeable power sums (T0, T1, T2) about declared origin A",
+      "elimination_class": "sufficient-statistic reuse",
+      "strategy": "merge by origin-shift law (d = A_local - A_new); normalize on read; re-anchor from trusted reference at chain limit",
+      "guards": [
+        "origin A in context key (row-only guards fail on zero-row rebase)",
+        "refuse BF16 uncentered S2 near large mean (measured 25.42 vs 0.01 variance)"
+      ],
+      "reanchor_or_refusal": "EXACT gain-aware max chain 12 for L=1.0, eps_step=0.004, E0=0.0, budget=0.05 via E(n) <= L^n*E0 + eps*(L^n-1)/(L-1); re-anchor ONLY from independent trusted reference (re-encoding degraded state refused)",
+      "refused": false,
+      "continuation_used": {
+        "error_gain": 1.0,
+        "anchor_error": 0.0,
+        "trusted_reanchor_available": true
+      }
+    },
+    "relu_ungrouped_REFUSED": {
+      "carrier": "refuse",
+      "elimination_class": null,
+      "strategy": null,
+      "guards": [],
+      "reanchor_or_refusal": "heterogeneous PReLU slopes not grouped: two moments insufficient (measured abs err 86,529); group by slope or use per-slope folded tables",
+      "refused": true
+    },
+    "prelu_fold_wrong_rounding_ref": {
+      "carrier": "calibrated table filled with the reference's per-element rounding",
+      "elimination_class": "calibrated table",
+      "strategy": "index table per slope (declared finite domain); fold table parity claim REFUSED against round-after-PReLU reference",
+      "guards": [
+        "table domain finite & declared",
+        "lut domain excludes never-touched sentinel (first entry nonzero check)"
+      ],
+      "reanchor_or_refusal": null,
+      "refused": false
+    },
+    "softmax_bounded_exact_REFUSED": {
+      "carrier": "refuse",
+      "elimination_class": null,
+      "strategy": null,
+      "guards": [],
+      "reanchor_or_refusal": "full bilinear softmax has no bounded query-independent mergeable state; denominator depends on q.k interaction (CR-003/005/018)",
+      "refused": true
+    },
+    "rope_gqa_virtual": {
+      "carrier": "relative angular phase addresses (m - n) and shared GQA group index h // (hq//hkv)",
+      "elimination_class": "address-space traversal",
+      "strategy": "address shared KV causes by group coordinate projection; apply relative rotation phase; never materialize per-query-head KV copies",
+      "guards": [
+        "opset/domain contract (opset 23 in #2533)",
+        "KV-cache input outside contract -> typed refusal (as in #2533)"
+      ],
+      "reanchor_or_refusal": null,
+      "refused": false
+    },
+    "worlds_shared_masked": {
+      "carrier": "shared resident base A + sparse signed entries (r, c, delta, world_mask)",
+      "elimination_class": "derivation reuse",
+      "strategy": "apply D[q] before carry each hop; nonlinear steps applied per world at hop boundary; rebase from source ledger with world masks",
+      "guards": [
+        "identical basis & frame version before sharing entry under world mask",
+        "source ledger for withdrawal (double-withdrawal negative control)",
+        "never combine world changes in columns after nonlinear hop"
+      ],
+      "reanchor_or_refusal": null,
+      "refused": false
+    },
+    "scan_nonuniform_REFUSED": {
+      "carrier": "refuse",
+      "elimination_class": null,
+      "strategy": null,
+      "guards": [],
+      "reanchor_or_refusal": "non-uniform sequence_lens without declared masking continuation law refused (matches #2534 Tract CommonRec boundary)",
+      "refused": true
+    },
+    "money_bf16_REFUSED": {
+      "carrier": "refuse",
+      "elimination_class": null,
+      "strategy": null,
+      "guards": [],
+      "reanchor_or_refusal": "BF16 carrier refused by exact minor-unit numerical contract (fits bytes, loses exactness)",
+      "refused": true
+    },
+    "cycle_naive_dred_REFUSED": {
+      "carrier": "refuse",
+      "elimination_class": null,
+      "strategy": null,
+      "guards": [],
+      "reanchor_or_refusal": "naive count/support decrement on cycles keeps self-supporting {a,b} alive after root withdrawal (executable negative result); must re-derive from roots",
+      "refused": true
+    }
+  },
+  "continuation_sensitivity_asserted": "4 independent continuation-only changes flipped admission outcomes (asserted)",
+  "whole_path_amortization_examples": {
+    "narrow_1pct_working_set_q=0.5": {
+      "keep_recurring_per_time": 56.08,
+      "replay_recurring_per_time": 45.0,
+      "memory_holding_component": 0.08,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "replay_from_inputs"
+    },
+    "narrow_1pct_working_set_q=2.0": {
+      "keep_recurring_per_time": 59.08,
+      "replay_recurring_per_time": 180.0,
+      "memory_holding_component": 0.08,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "keep_cross_query"
+    },
+    "narrow_1pct_working_set_q=50.0": {
+      "keep_recurring_per_time": 155.08,
+      "replay_recurring_per_time": 4500.0,
+      "memory_holding_component": 0.08,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "keep_cross_query"
+    },
+    "wide_full_working_set_q=0.5": {
+      "keep_recurring_per_time": 59.2,
+      "replay_recurring_per_time": 45.0,
+      "memory_holding_component": 3.2,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "replay_from_inputs"
+    },
+    "wide_full_working_set_q=2.0": {
+      "keep_recurring_per_time": 62.2,
+      "replay_recurring_per_time": 180.0,
+      "memory_holding_component": 3.2,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "keep_cross_query"
+    },
+    "wide_full_working_set_q=50.0": {
+      "keep_recurring_per_time": 158.2,
+      "replay_recurring_per_time": 4500.0,
+      "memory_holding_component": 3.2,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "keep_cross_query"
+    }
+  },
+  "sufficiency_contract_module": "sufficiency.py (exact greatest-fixpoint over finite reachable pairs for all words + labelled bounded tests)",
+  "gain_admission_module": "numerical_admission.py (L=0,1,contraction,amplification, E0, nonuniform gains, trusted vs fake re-anchor)",
+  "tolerance_non_chaining_control": {
+    "per_step_max_error": 0.4,
+    "declared_per_step_budget": 0.5,
+    "drift_at_n10": 4.0,
+    "drift_at_n100": 40.0,
+    "lesson": "passing every per-step check does NOT bound n-step error; planner must carry n-step bound + max chain length + re-anchor or refuse"
+  },
+  "six_question_answer": "Yes \u2014 when the intermediate's required carrier is a function of (Consumer, Demand, Permitted interventions, Continuation, Numerical contract) AND all five admit a registered closure. A consequence remains virtual as the cause of the next computation in three exact ways: (1) algebraic cancellation replaces the population by derived lanes/sums (zero-point #2530); (2) coordinate projection addresses shared causes without copying per-consumer tuples (GQA #2533, SoA properties); (3) state lanes carry continuation between rounds/steps while output tuples materialize only on demand (presence planes, Scan). It CANNOT stay virtual as a fixed-size carrier when the consumer reads a query-dependent interaction (bilinear softmax), a high-rank incompressible residual, or basis-ambiguous coordinates \u2014 those refuse or materialize explicitly."
+}

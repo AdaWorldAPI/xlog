@@ -1,0 +1,202 @@
+{
+  "empty_word_static_residual": {
+    "empty_alphabet_verdict": {
+      "sufficient_all_words": true,
+      "sufficient_jointly_realizable_pairs": true,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 4,
+      "observational_equivalence_pairs": 8,
+      "fixpoint_iterations": 1,
+      "S_equal_pairs_checked": 8,
+      "jointly_realizable_S_equal_pairs": 8,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 0,
+      "jointly_realizable_bad_pairs": 0,
+      "minimal_counterexample_word": null
+    },
+    "with_swap_verdict": {
+      "sufficient_all_words": false,
+      "sufficient_jointly_realizable_pairs": false,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 4,
+      "observational_equivalence_pairs": 4,
+      "fixpoint_iterations": 2,
+      "S_equal_pairs_checked": 8,
+      "jointly_realizable_S_equal_pairs": 8,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 0,
+      "jointly_realizable_bad_pairs": 4,
+      "minimal_counterexample_word": [
+        "swap"
+      ]
+    }
+  },
+  "swap_counterexample": {
+    "pair_0_0_and_0_1_equal_on_S_and_O_at_empty_word": true,
+    "bounded_len0": {
+      "bounded_test_passed": true,
+      "max_word_length_tested": 0,
+      "pairs_per_word_average_basis": 8,
+      "word_end_pairs_checked_total": 8,
+      "scope": "BOUNDED finite-length check only \u2014 PASS is not a proof for longer words"
+    },
+    "bounded_len1": {
+      "bounded_test_passed": false,
+      "max_word_length_tested": 1,
+      "first_failing_length": 1,
+      "scope": "BOUNDED finite-length check only; failure IS a genuine counterexample, pass is NOT a proof"
+    },
+    "exact_all_words": {
+      "sufficient_all_words": false,
+      "sufficient_jointly_realizable_pairs": false,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 4,
+      "observational_equivalence_pairs": 4,
+      "fixpoint_iterations": 2,
+      "S_equal_pairs_checked": 8,
+      "jointly_realizable_S_equal_pairs": 8,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 0,
+      "jointly_realizable_bad_pairs": 4,
+      "minimal_counterexample_word": [
+        "swap"
+      ]
+    }
+  },
+  "multi_intervention_separating": {
+    "bounded_len1": {
+      "bounded_test_passed": true,
+      "max_word_length_tested": 1,
+      "pairs_per_word_average_basis": 7,
+      "word_end_pairs_checked_total": 21,
+      "scope": "BOUNDED finite-length check only \u2014 PASS is not a proof for longer words"
+    },
+    "bounded_len2": {
+      "bounded_test_passed": false,
+      "max_word_length_tested": 2,
+      "first_failing_length": 2,
+      "scope": "BOUNDED finite-length check only; failure IS a genuine counterexample, pass is NOT a proof"
+    },
+    "exact_all_words": {
+      "sufficient_all_words": false,
+      "sufficient_jointly_realizable_pairs": false,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 5,
+      "observational_equivalence_pairs": 7,
+      "fixpoint_iterations": 3,
+      "S_equal_pairs_checked": 7,
+      "jointly_realizable_S_equal_pairs": 7,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 0,
+      "jointly_realizable_bad_pairs": 2,
+      "minimal_counterexample_word": [
+        "prepare",
+        "reveal"
+      ]
+    },
+    "explanation": "no single intervention exposes hidden b, so bounded length-1 testing passes; sequence [prepare, reveal] moves mode then exposes b into a"
+  },
+  "context_change_witness": {
+    "S_omits_context_origin": {
+      "sufficient_all_words": false,
+      "sufficient_jointly_realizable_pairs": false,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 10,
+      "observational_equivalence_pairs": 54,
+      "fixpoint_iterations": 2,
+      "S_equal_pairs_checked": 28,
+      "jointly_realizable_S_equal_pairs": 22,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 6,
+      "jointly_realizable_bad_pairs": 6,
+      "minimal_counterexample_word": []
+    },
+    "S_includes_context_origin": {
+      "sufficient_all_words": true,
+      "sufficient_jointly_realizable_pairs": true,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 10,
+      "observational_equivalence_pairs": 54,
+      "fixpoint_iterations": 2,
+      "S_equal_pairs_checked": 10,
+      "jointly_realizable_S_equal_pairs": 10,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 0,
+      "jointly_realizable_bad_pairs": 0,
+      "minimal_counterexample_word": null
+    },
+    "context_is_part_of_state_x": true
+  },
+  "continuation_dependent_witness": {
+    "S_omits_continuation_phase": {
+      "sufficient_all_words": false,
+      "sufficient_jointly_realizable_pairs": false,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 10,
+      "observational_equivalence_pairs": 10,
+      "fixpoint_iterations": 2,
+      "S_equal_pairs_checked": 20,
+      "jointly_realizable_S_equal_pairs": 20,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 0,
+      "jointly_realizable_bad_pairs": 10,
+      "minimal_counterexample_word": [
+        "tick"
+      ]
+    },
+    "S_includes_continuation_phase": {
+      "sufficient_all_words": true,
+      "sufficient_jointly_realizable_pairs": true,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 10,
+      "observational_equivalence_pairs": 10,
+      "fixpoint_iterations": 2,
+      "S_equal_pairs_checked": 10,
+      "jointly_realizable_S_equal_pairs": 10,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 0,
+      "jointly_realizable_bad_pairs": 0,
+      "minimal_counterexample_word": null
+    },
+    "interpretation": "a continuation is a resident cause: two states with identical visible value but different continuation phase diverge after one admitted tick; carrier must carry phase (or registered phase-congruent class)"
+  },
+  "positive_finite_state_closure": {
+    "verdict": {
+      "sufficient_all_words": true,
+      "sufficient_jointly_realizable_pairs": true,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 6,
+      "observational_equivalence_pairs": 18,
+      "fixpoint_iterations": 1,
+      "S_equal_pairs_checked": 18,
+      "jointly_realizable_S_equal_pairs": 6,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 12,
+      "jointly_realizable_bad_pairs": 0,
+      "minimal_counterexample_word": null
+    },
+    "carrier_values": 2,
+    "physical_states": 6,
+    "meaning": "S is strictly smaller than full state (2 values vs 6 states) yet EXACTLY sufficient for ALL finite words of inc2 and reset0 \u2014 certified by greatest-fixpoint convergence, not sampled words"
+  },
+  "diverging_carrier_equivalent_observations": {
+    "verdict": {
+      "sufficient_all_words": true,
+      "sufficient_jointly_realizable_pairs": true,
+      "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
+      "reachable_states": 4,
+      "observational_equivalence_pairs": 16,
+      "fixpoint_iterations": 1,
+      "S_equal_pairs_checked": 6,
+      "jointly_realizable_S_equal_pairs": 6,
+      "cross_only_S_equal_pairs_not_jointly_realizable": 0,
+      "jointly_realizable_bad_pairs": 0,
+      "minimal_counterexample_word": null
+    },
+    "bounded_sanity_len8": {
+      "bounded_test_passed": true,
+      "max_word_length_tested": 8,
+      "pairs_per_word_average_basis": 6,
+      "word_end_pairs_checked_total": 54,
+      "scope": "BOUNDED finite-length check only \u2014 PASS is not a proof for longer words"
+    },
+    "carrier_after_step_pair": [
+      2,
+      3
+    ],
+    "carrier_diverges_after_step": true,
+    "observations_equal_for_all_words": true,
+    "meaning": "S(0)=S(1)=0 initially, but step maps to states 2 and 3 with S(2)=2 != S(3)=3; O is constant 0, so the S-unrestricted greatest observational equivalence contains (2,3) and the carrier is sufficient"
+  }
+}

@@ -1,0 +1,114 @@
+{
+  "linear_reachability": {
+    "pairs": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "newly_reachable_from_0": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "rounds": 4,
+    "delta_sizes": [
+      1,
+      1,
+      1,
+      1,
+      0
+    ]
+  },
+  "distinction_newly_vs_established": "each round's non-empty delta is disjoint from all previously established coordinates (asserted)",
+  "self_supporting_cycle": {
+    "without_external_support": 0,
+    "rounds_empty": 0,
+    "with_external_seed": [
+      [
+        7,
+        9
+      ]
+    ]
+  },
+  "count_dred_cycle_negative": {
+    "naive_survivors_after_withdrawing_root": [
+      "a",
+      "b"
+    ],
+    "exact_least_fixpoint": [],
+    "conclusion": "withdrawal on cyclic support must re-derive from roots (causal delete-and-rederive / delete-and-redirect), never naive decrement"
+  },
+  "distinction_presence_absence": {
+    "declared_extent_size": 25,
+    "present": 2,
+    "complement_within_extent": 23,
+    "rule": "absence complement is defined only relative to a declared coordinate extent/frame; open-world non-membership is not a complement"
+  },
+  "distinction_empty_vs_unrestricted": {
+    "unrestricted": 3,
+    "empty_selection": 0,
+    "singleton_selection": 1
+  },
+  "distinction_empty_rel_vs_unit_tuple": {
+    "empty_0ary_rows": 0,
+    "unit_0ary_rows": 1,
+    "guard_on_empty": 0,
+    "guard_on_unit": 1
+  },
+  "distinction_repeated_vs_independent": {
+    "independent_roots": {
+      "coord(1,2)": [
+        "rootA",
+        "rootB"
+      ],
+      "coord(5,6)": [
+        "rootA"
+      ]
+    },
+    "live_after_rootB_withdrawal": [
+      "coord(1,2)",
+      "coord(5,6)"
+    ],
+    "repeated_participation_of_same_root_is_not_independent_support": true
+  },
+  "changing_coordinate_domain": {
+    "stale_plane_mix_result": "ForeignAnswer: cross-issue plane difference refused",
+    "same_frame_reprojected_delta": [
+      2,
+      4
+    ],
+    "production_witness": "PR #46 recursive_scc initially failed a_recursion_that_computes with cube body: ForeignAnswer; projecting both planes under current frame fixed it (195/195 local tests)"
+  },
+  "nonlinear_bodies": {
+    "monotone_metric_nonlinear_agrees_with_naive": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        1
+      ],
+      [
+        2,
+        2
+      ],
+      [
+        3,
+        3
+      ]
+    ],
+    "nonmonotone_self_negation_oscillation": [
+      [],
+      [
+        "a"
+      ],
+      []
+    ],
+    "rule": "monotone nonlinear bodies (metric/threshold guards monotone in participation) preserve least-fixpoint semi-naive termination; non-stratified non-monotone bodies must refuse or be stratified, never return partial fixpoint"
+  }
+}

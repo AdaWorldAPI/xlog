@@ -1,0 +1,111 @@
+{
+  "onnx_2530_zero_point": {
+    "pin": "AdaWorldAPI/lance-graph #2530 branch onnx/step2-quantized @ 93644c69",
+    "centered_population_materialized_by_formula": false,
+    "identity_matches_scalar_reference_exact_mod_2_32": true,
+    "cells_wrong_if_K_za_zb_dropped": 1073,
+    "pad_code_equals_zp_contribution": 0,
+    "onnx_vs_codec9_semantics": {
+      "onnx_pad": "code == zp -> numeric zero; no presence bit (Codec9 untouched vs real-zero distinction has no ONNX carrier \u2014 per PR #2530 note on EXO-666 comment 6b011f49)",
+      "codec9_p0_m0": [
+        "P=0, M=0",
+        "absent / never touched",
+        "excluded from participation plane"
+      ],
+      "codec9_p1_m0": [
+        "P=1, M=0",
+        "present with real numeric zero",
+        "included in presence plane"
+      ]
+    },
+    "virtual_consequence_status": "the centered population (a-za) and (b-zb) NEVER needs physical representation: the consequence of centering is carried by three projections (gemm, row/col sums) and exact integer extent law K*za*zb \u2014 strongest direct witness of \u00a76 'intermediate relation never materializes'."
+  },
+  "onnx_2533_rope_attention": {
+    "pin": "AdaWorldAPI/lance-graph #2533 @ 39fd9c26 (opset 23 only; causal mask offset 0; KV cache inputs refused; interleaved=2 truthy in ORT refused in probe)",
+    "gqa_coordinate_law": "query head h addresses shared KV group h // (hq/hkv) \u2014 the KV group is one resident cause, per-query-head KV tensors are virtual views by coordinate projection",
+    "virtual_vs_materialized_max_abs_diff": 0.0,
+    "resident_kv_elements": 320,
+    "materialized_per_head_kv_elements": 1280,
+    "kv_storage_factor_saved": 4,
+    "kv_cache_boundary": "Refusal(KVCache)",
+    "softmax_state": "full Bounded softmax over masked keys for fixed query positions; changing-query mergeability remains bounded only per query position (or fixed linear-kernel kernel class per CR-003/005)"
+  },
+  "onnx_2534_and_scan": {
+    "rnn_pin": "AdaWorldAPI/lance-graph #2534 @ 003e6d49 (opsets 14-18; sequence_lens refused via Tract CommonRec boundary; interleaved/refusal semantics per PR)",
+    "scan_status": "Step 7 proposal-only (not implemented in #2534) \u2014 modeled here directly as resident continuation",
+    "hidden_state_role": "acc/h is the resident continuation cause (SoA value lanes read at one ordinal per active sequence lane); transition law step(h, x) is registered behaviour",
+    "demanded_scan_time_positions": [
+      0,
+      7,
+      19,
+      59
+    ],
+    "materialized_output_rows_full_scan": 240,
+    "materialized_output_rows_demand_only": 16,
+    "demanded_outputs_bitwise_equal_full_trajectory": true,
+    "note_on_intermediates": "undemanded y_t NEVER acquires a physical output representation; intermediate h_t passes between steps inside value lanes (state continuation) and is not accumulated into a stored T*B history unless demanded",
+    "sequence_lens_boundary": {
+      "uniform": "runs",
+      "nonuniform": "Refusal(NonUniformSequenceLens)"
+    }
+  },
+  "odoo_exact_money": {
+    "max_real_line_minor_units": 407949144187,
+    "i32_max": 2147483647,
+    "single_i32_limb_overflows_on_real_max_line": true,
+    "lines_in_test_group": 61,
+    "two_limb_sum_exact_vs_python_int": true,
+    "max_lo_limb_group_sum_bound_check": true,
+    "cited_exo657_measurement": "i32 overflow on 669/36,682 real lines; EXO-657 two i32 limbs + GroupSumI32 exact to 6.19e18",
+    "bf16_admissible": false
+  },
+  "odoo_presence_vs_live_after_delete": {
+    "mini_presence_only_count": 10,
+    "mini_live_count": 8,
+    "mini_presence_only_sum": 1045,
+    "mini_live_sum": 838,
+    "cited_exo657_measurement": "after intake::delete_key, live plane = 685 but presence planes = 783 -> presence-only count silently includes 98 deleted rows",
+    "law": "participation for a live consumer is live presence P_live (updated atomically with accepted withdrawal, or P_intake AND NOT P_withdrawn) \u2014 never stale intake presence alone"
+  },
+  "odoo_delta_rule": {
+    "steps": 200,
+    "diffs_vs_full_refold": 0,
+    "rule": "old - fold(before) + fold(after) exact for additive folds with exact integer limbs; requires knowing WHICH rows/sources changed (before-image or source ledger)"
+  },
+  "odoo_invalidation_cascade": {
+    "direct_table_invalidation_left_stale_view": true,
+    "strict_transitive_delete_invalidation_recomputes": true,
+    "cited_exo657_odoo2_numbers": "recorded Odoo actions: table-level invalidation 80% hit rate but 3 wrong answers (suspected cascade DELETE) vs strict DELETE-touches-all 50% hit rate with 0 wrong; 64% shape repeats vs 14% exact text",
+    "conclusion": "consequence maintenance must invalidate on transitive dependency cones and basis/scope identity, never flat top-level table names; correctness budget comes before hit rate."
+  },
+  "odoo_consequence_classes": {
+    "measured_read_latencies_us_cited": {
+      "stored_parent_state": "0.3-0.4",
+      "EqU32Via": "0.8-1.2",
+      "Semijoin": "2.1-2.3",
+      "in_u32": "9-10"
+    },
+    "continuous_resident": [
+      "exact two-limb ledger totals/invariants on the write path",
+      "live presence/absence planes (atomic with accepted insert/delete)",
+      "basis/codebook seal epoch"
+    ],
+    "maintained_after_accepted_change": [
+      "hot rollups whose q (reads per change) exceeds q* AND whose delta rule is exact under withdrawal (never on un-rebased cycles)"
+    ],
+    "observable_on_demand": [
+      "cold filtered/semi-join projections via EqU32Via / Semijoin pullbacks",
+      "joins with rare reads (q small) where stored read saving (c_via-c_stored ~ 0.65us) never amortizes maintenance M"
+    ],
+    "breakeven_table_illustrative_M": {
+      "illustrative_M_2us_per_change": {
+        "q_star_via_vs_stored": 3.0769230769230766,
+        "q_star_semijoin_vs_stored": 1.081081081081081
+      },
+      "illustrative_M_20us_per_change": {
+        "q_star_via_vs_stored": 30.769230769230766,
+        "q_star_semijoin_vs_stored": 10.81081081081081
+      }
+    }
+  }
+}

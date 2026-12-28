@@ -1,0 +1,131 @@
+{
+  "soa_byte_budget": {
+    "bytes": 512,
+    "lanes": 32,
+    "nominal_bytes_per_lane": 16,
+    "lane_count_cap": 32,
+    "rule": "k must satisfy k <= 32 lane slots AND sum(property lane bytes) <= 512; fitting bytes says nothing about whether BF16 precision satisfies the numerical contract"
+  },
+  "factor_vs_residual_storage": {
+    "k_owner_properties": 3,
+    "M_owners": 200,
+    "N_relationships": 20000,
+    "r2_factorizable_field": 0.9997748464865164,
+    "residual_density_factorizable": 0.01435,
+    "r2_independent_field": 0.0,
+    "materialized_field_bytes": 160000,
+    "soa_virtual_fixed_512B_records_bytes": 105844,
+    "soa_virtual_packed_k_properties_bytes": 8244,
+    "independent_field_virtual_storage_bytes": 244800,
+    "marginal_byte_only_fanout_thresholds": {
+      "fixed_512B_row_over_8B_value": 64,
+      "packed_24B_3x_f64_over_8B_value": 3,
+      "scope": "before residual bytes and ignoring metadata; charge only marginal bytes a consumer actually causes to be resident (CR-074)"
+    },
+    "lesson": "fixed 512B SoA rows amortize only above marginal byte fan-out N/M > 64 vs 8B values (at 24 packed B the marginal ratio is N/M > 3). This is a marginal-byte threshold before residual bytes, NOT a universal SoA rule. Storing packed k properties once per owner (4.8KB) is the causal-core size; residual bytes are charged separately. Sufficiency itself is governed by intervention distinguishability (sufficiency.py), never R\u00b2 alone (CR-074)."
+  },
+  "cost_crossover": {
+    "table": {
+      "local_delta_touch_5pct": {
+        "demand_frac_0.01": {
+          "maintain_cost_per_change": 500.0,
+          "cost_per_query_derive": 600.0,
+          "cost_per_query_read_materialized": 40.0,
+          "breakeven_uses_per_change_q_star": 0.8928571428571429
+        },
+        "demand_frac_0.1": {
+          "maintain_cost_per_change": 500.0,
+          "cost_per_query_derive": 6000.0,
+          "cost_per_query_read_materialized": 400.0,
+          "breakeven_uses_per_change_q_star": 0.08928571428571429
+        },
+        "demand_frac_1.0": {
+          "maintain_cost_per_change": 500.0,
+          "cost_per_query_derive": 60000.0,
+          "cost_per_query_read_materialized": 4000.0,
+          "breakeven_uses_per_change_q_star": 0.008928571428571428
+        }
+      },
+      "cascade_wide_touch_60pct": {
+        "demand_frac_0.01": {
+          "maintain_cost_per_change": 6000.0,
+          "cost_per_query_derive": 600.0,
+          "cost_per_query_read_materialized": 40.0,
+          "breakeven_uses_per_change_q_star": 10.714285714285714
+        },
+        "demand_frac_0.1": {
+          "maintain_cost_per_change": 6000.0,
+          "cost_per_query_derive": 6000.0,
+          "cost_per_query_read_materialized": 400.0,
+          "breakeven_uses_per_change_q_star": 1.0714285714285714
+        },
+        "demand_frac_1.0": {
+          "maintain_cost_per_change": 6000.0,
+          "cost_per_query_derive": 60000.0,
+          "cost_per_query_read_materialized": 4000.0,
+          "breakeven_uses_per_change_q_star": 0.10714285714285714
+        }
+      }
+    },
+    "interpretation": "q < q* (few reads per invalidating change) -> derive virtually from SoA causes on demand (field never materializes); q > q* -> materialize/maintain once for many reads. q* is independent of lambda when q is measured as uses-per-change."
+  },
+  "counterexample_sparse_high_rank_residual": {
+    "residual_matrix_rank": 64,
+    "nonzeros": 64,
+    "matrix_cells": 4096,
+    "rank8_factor_approx_relative_error": 0.9354143466934853,
+    "sparse_edge_tenant_list_entries": 64,
+    "conclusion": "a sparse but high-rank residual (identity/permutation join) cannot be absorbed into k small SoA factor lanes (rank-8 SVD relative error measured in this run: 0.9354), yet its sparse edge-tenant list is tiny (64 entries). SoA absolute properties and edge-tenant sparse residuals are complementary, never substitutes for each other."
+  },
+  "counterexample_context_rebase_zero_row_changes": {
+    "truth_guard": [
+      false,
+      true
+    ],
+    "row_only_stale_guard": [
+      true,
+      true
+    ],
+    "context_keyed_guard": [
+      false,
+      true
+    ],
+    "conclusion": "owner intrinsic properties can stay identical while reference frame/origin changes; row-only guards miss zero-row context changes (CR-073 Stage V). Presence/plane validity and registered behaviour must key on (origin, frame, scale, basis) context, not only on row delta."
+  },
+  "counterexample_bf16_precision_on_exact_money": {
+    "exact_minor_units_float": 4079491441.87,
+    "bf16_lane_value": 4076863488.0,
+    "abs_error": 2627953.8699998856,
+    "conclusion": "fits a 2B BF16 SoA lane, fails exact minor-unit accounting by millions; EXO-657 measured 669/36,682 real lines overflow i32 and solved exact money with two i32 limbs + GroupSumI32 (never BF16). Lane byte-fit never overrides numerical contract."
+  },
+  "counterexample_basis_mismatch": {
+    "unqualified_numeric_coordinate_matches_falsely": true,
+    "basis_qualified_coordinate_matches": false,
+    "conclusion": "SoA coordinates must live under a declared basis/codebook epoch; joining raw position numbers across bases creates false participation (mirrors EXO-657 SourceBasis refusal)."
+  },
+  "change_naming_entropy_bound": {
+    "table": {
+      "0.001": {
+        "H_bits_per_entry": 0.011407757737461138,
+        "dense_bitmap_bits_per_entry": 1.0,
+        "ratio_entropy_to_bitmap": 0.011407757737461138
+      },
+      "0.05": {
+        "H_bits_per_entry": 0.28639695711595625,
+        "dense_bitmap_bits_per_entry": 1.0,
+        "ratio_entropy_to_bitmap": 0.28639695711595625
+      },
+      "0.2": {
+        "H_bits_per_entry": 0.7219280948873623,
+        "dense_bitmap_bits_per_entry": 1.0,
+        "ratio_entropy_to_bitmap": 0.7219280948873623
+      },
+      "0.5": {
+        "H_bits_per_entry": 1.0,
+        "dense_bitmap_bits_per_entry": 1.0,
+        "ratio_entropy_to_bitmap": 1.0
+      }
+    },
+    "interpretation": "Minimum bits per entry to name a changed subset of density rho is binary entropy H(rho) \u2014 reproduces CR-005's 0.011 / 0.29 / 0.72 figures. At rho near 0.5 naming changes costs ~1 bit/entry, so a sparse change stream stops beating a bitmap/refresh on location naming alone; deltas pay only when rho is small OR values are cheaper to re-derive than to read."
+  }
+}
