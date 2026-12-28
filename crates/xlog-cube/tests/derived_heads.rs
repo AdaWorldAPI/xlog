@@ -263,6 +263,70 @@ fn facts_put_for_an_undemanded_head_reach_its_reader() {
     assert!(rep.undecoded.is_empty(), "{:?}", rep.undecoded);
 }
 
+/// FAILS IF: a continued head outside the demand is decoded anyway, or a
+/// member of the same component that reads it through presence planes loses
+/// its own answer.
+#[test]
+fn an_undemanded_continued_head_unread_outside_its_component_stays_undecoded() {
+    let src = r#"
+        pred e(u32, u32).
+        pred r(u32, u32).
+        pred s(u32, u32).
+        r(X, Y) :- e(X, Y).
+        r(X, Z) :- s(X, Y), e(Y, Z).
+        s(X, Y) :- e(X, Y).
+        s(X, Z) :- r(X, Y), e(Y, Z).
+    "#;
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (3, 4), (4, 5)];
+    let (all_ex, all) = run(src, &[("e", e)]);
+    assert!(all.continued.contains(&"r".to_string()) && all.continued.contains(&"s".to_string()));
+    let (ex, rep) = run_demanded(src, &[("e", e)], &["s"]);
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert_eq!(ex.relation("r"), None);
+    assert_eq!(rep.undecoded, vec!["r".to_string()]);
+    assert_eq!(rows(&ex, "s"), rows(&all_ex, "s"));
+    assert_eq!(rep.rounds, all.rounds);
+}
+
+/// FAILS IF: a continued head outside the demand is left undecoded although a
+/// rule in a later component joins its rows.
+#[test]
+fn an_undemanded_continued_head_read_by_a_later_rule_is_decoded() {
+    let src = r#"
+        pred e(u32, u32).
+        pred r(u32, u32).
+        pred q(u32, u32).
+        r(X, Y) :- e(X, Y).
+        r(X, Z) :- r(X, Y), e(Y, Z).
+        q(X, Z) :- r(X, Y), e(Y, Z).
+    "#;
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (3, 4), (4, 5)];
+    let (all_ex, _) = run(src, &[("e", e)]);
+    let (ex, rep) = run_demanded(src, &[("e", e)], &["q"]);
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert!(rep.undecoded.is_empty(), "{:?}", rep.undecoded);
+    assert_eq!(rows(&ex, "r"), rows(&all_ex, "r"));
+    assert_eq!(rows(&ex, "q"), rows(&all_ex, "q"));
+}
+
+/// FAILS IF: facts the host put for an undemanded continued head disappear
+/// when its derived rows are left undecoded.
+#[test]
+fn an_undemanded_continued_head_with_host_facts_is_decoded() {
+    let src = r#"
+        pred e(u32, u32).
+        pred r(u32, u32).
+        r(X, Y) :- e(X, Y).
+        r(X, Z) :- r(X, Y), e(Y, Z).
+    "#;
+    let e: &[(u32, u32)] = &[(1, 2), (2, 3), (3, 4)];
+    let (all_ex, _) = run(src, &[("e", e), ("r", &[(9, 9)])]);
+    let (ex, rep) = run_demanded(src, &[("e", e), ("r", &[(9, 9)])], &["e"]);
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert!(rep.undecoded.is_empty(), "{:?}", rep.undecoded);
+    assert_eq!(rows(&ex, "r"), rows(&all_ex, "r"));
+}
+
 /// FAILS IF: an undemanded head that a recursive reader must add to the cube
 /// is added without its rows. It is decoded then, from its recipes.
 #[test]

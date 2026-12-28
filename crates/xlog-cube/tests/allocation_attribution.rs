@@ -115,14 +115,16 @@ fn execution_and_download_allocation_boundaries() {
         );
         drop(rows);
 
-        // Demand that excludes r: measure whether a continued recursive head is still built.
+        // Demand that excludes r: an unread continued head stays as presence planes.
         let (mut ex_d, plan_d) = build(n);
         ex_d.demand(&["e"]);
         reset();
-        let _ = ex_d.execute_plan(&plan_d).expect("plan");
+        let report_d = ex_d.execute_plan(&plan_d).expect("plan");
         let (da, _, db, _) = metrics();
         let r_len = ex_d.relation("r").map(|v| v.len()).unwrap_or(0);
-        assert_eq!(r_len, (n * (n - 1)) / 2);
+        assert_eq!(r_len, 0, "undemanded r stays undecoded");
+        assert_eq!(report_d.undecoded, vec!["r".to_string()]);
+        assert!(report_d.refused.is_empty());
         println!(
             "PUBLIC_ALLOC {{\"boundary\":\"demand_excludes_continued_head\",\"n\":{},\"exec_fresh_allocs\":{},\"exec_fresh_bytes\":{},\"materialized_r_rows\":{}}}",
             n, da, db, r_len

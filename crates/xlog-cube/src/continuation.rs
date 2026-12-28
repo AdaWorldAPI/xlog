@@ -21,8 +21,9 @@
 //! - no body reads the members more than `MAX_OPERANDS` times.
 //!
 //! Rows a host put for a binary member seed it. Every other recursive SCC
-//! takes `recursive_scc`. A binary member's rows are decoded once, after the
-//! fixpoint; a wide member's rows are its recipes' head rows over the final
+//! takes `recursive_scc`. A binary member's rows are decoded once after the
+//! fixpoint, unless the executor leaves a member outside the caller's demand
+//! undecoded; a wide member's rows are its recipes' head rows over the final
 //! planes.
 
 use lance_graph_xlog::cube::{Atom, BodyScratch, PairAnswer, PresenceAtom};
@@ -161,13 +162,14 @@ impl CubeExecutor {
     /// Run an admitted SCC to its fixpoint. The rows put for a member and its
     /// seed rules' rows are added to the cube as one relation, whose plane
     /// starts the loop; every round after that is presence only. Returns the
-    /// members' rows.
+    /// members' rows except those in `skip`.
     pub(crate) fn run_continuation(
         &self,
         store: &mut Store,
         outer: &Lane<Label, u32>,
         c: &Continuation<'_>,
         put: &Lane<Label, Vec<Vec<u32>>>,
+        skip: &Labels,
         rounds: &mut usize,
     ) -> Result<Lane<Label, Vec<Vec<u32>>>, Refusal> {
         let resolve = |l: Label, _: usize| lookup(outer, l);
@@ -208,7 +210,9 @@ impl CubeExecutor {
         // over the final planes projected to its columns.
         let mut out: Lane<Label, Vec<Vec<u32>>> = Lane::default();
         for (m, p) in planes.iter() {
-            out.put(m, Self::decode(store, &p.full)?);
+            if !skip.has(m) {
+                out.put(m, Self::decode(store, &p.full)?);
+            }
         }
         for (w, recipes) in c.wide.iter() {
             let rows = out.at(w);
