@@ -248,11 +248,13 @@ fn simulate(kind: DemandKind, d_every: usize, qpb: usize, delta: usize, qi: usiz
 
         // Maintenance phase: instrumented work only, no fixed credits.
         match kind {
+            // Uniform primitive unit: one row write per array slot assigned
+            // to a resident view (full array rewrites write all N slots).
             DemandKind::UnrestrictedShared => {
                 if b == 0 || base_changed {
                     let (v, cost) = full_closure(&adj);
                     persistent = v;
-                    non_mem += cost;
+                    non_mem += cost + N as u64;
                 }
             }
             DemandKind::IndependentViews => {
@@ -262,7 +264,7 @@ fn simulate(kind: DemandKind, d_every: usize, qpb: usize, delta: usize, qi: usiz
                     for j in 0..3 {
                         let (v, cost) = full_closure(&adj);
                         indep_views[j] = view_from_rows(&v, sets[j]);
-                        non_mem += cost;
+                        non_mem += cost + N as u64;
                     }
                     if demand_change {
                         let removed: u32 = prev_sets
@@ -278,7 +280,7 @@ fn simulate(kind: DemandKind, d_every: usize, qpb: usize, delta: usize, qi: usiz
                 if b == 0 || base_changed || demand_change {
                     let (v, cost) = full_closure(&adj);
                     persistent = view_from_rows(&v, union_now);
-                    non_mem += cost + u64::from(union_now.count_ones()); // closure + U row writes
+                    non_mem += cost + N as u64; // closure + full view-array row writes
                     if demand_change {
                         invalidations += u64::from(removed_union.count_ones());
                         non_mem += u64::from(removed_union.count_ones());
@@ -294,7 +296,7 @@ fn simulate(kind: DemandKind, d_every: usize, qpb: usize, delta: usize, qi: usiz
                     let (v, cost) = full_closure(&adj);
                     v_cache = v;
                     persistent = view_from_rows(&v_cache, union_now);
-                    non_mem += cost + u64::from(union_now.count_ones());
+                    non_mem += cost + N as u64;
                 } else {
                     // Phase 1: base delta maintenance of shared closure cache.
                     if base_changed {
@@ -313,9 +315,7 @@ fn simulate(kind: DemandKind, d_every: usize, qpb: usize, delta: usize, qi: usiz
                         }
                         // Probe cached closure once per demanded row; write
                         // only newly added rows, never full re-derivation.
-                        let added = union_now & !union_prev;
-                        non_mem +=
-                            u64::from(union_now.count_ones()) + u64::from(added.count_ones());
+                        non_mem += u64::from(union_now.count_ones()) + N as u64;
                         invalidations += u64::from(removed_union.count_ones());
                         non_mem += u64::from(removed_union.count_ones());
                     } else if base_changed {
@@ -324,7 +324,7 @@ fn simulate(kind: DemandKind, d_every: usize, qpb: usize, delta: usize, qi: usiz
                                 *slot = v_cache[r];
                             }
                         }
-                        non_mem += u64::from(union_prev.count_ones()); // refreshed U row writes
+                        non_mem += N as u64; // refreshed U row writes over all slots
                     }
                 }
             }
@@ -382,9 +382,14 @@ fn simulate(kind: DemandKind, d_every: usize, qpb: usize, delta: usize, qi: usiz
 
         // Resident derived positions (popcount), averaged per batch.
         let resident_now = match kind {
-            DemandKind::UnrestrictedShared
-            | DemandKind::UnionView
-            | DemandKind::IncrementalRestriction => resident_positions(&persistent),
+            DemandKind::UnrestrictedShared | DemandKind::UnionView => {
+                resident_positions(&persistent)
+            }
+            DemandKind::IncrementalRestriction => {
+                // Both the restricted view AND the retained full closure cache
+                // survive between batches, so both count as resident memory.
+                resident_positions(&persistent) + resident_positions(&v_cache)
+            }
             DemandKind::IndependentViews => indep_views.iter().map(resident_positions).sum(),
             DemandKind::ProbeOnRead => 0,
         };
@@ -404,17 +409,24 @@ fn simulate(kind: DemandKind, d_every: usize, qpb: usize, delta: usize, qi: usiz
     }
 }
 
-/// Score at memory weight w = p/100 in exact scaled integers: compare
-/// non_mem * 100 + w_num * mean_positions_x100. No float rounding, and the
-/// memory weight is declared by the caller rather than hidden in op counts.
+/// Score at declared memory weight `w = w_num / 100` on a common scale of
+/// 10,000: `10000 * (non_mem + (w_num/100) * mean_positions)` where
+/// `mean_x100 = mean_positions * 100` -> `non_mem * 10000 + w_num * mean_x100`.
+/// At `w_num = 5` (weight 0.05) and 100 mean positions this is `100 + 5 = 105`
+/// times 10,000. Integer-only; weight declared explicitly by the caller.
 fn score_at(non_mem: u64, mean_x100: u64, w_num: u64) -> u64 {
-    non_mem * 100 + w_num * mean_x100
+    non_mem * 10_000 + w_num * mean_x100
 }
 
 /// FAILS IF: demand strategies disagree with reference reachability, charge
 /// demand removals more or less than once, or exhibit one universal winner.
 #[test]
 fn demand_strategy_accounting_is_exact_without_universal_winner() {
+    assert_eq!(
+        score_at(100, 10_000, 5),
+        105 * 10_000,
+        "weight 0.05 on mean 100 adds 5"
+    );
     let workloads = [
         ("static_dense_queries", 0, 24, 3, 1),
         ("static_sparse_queries_wide_delta", 0, 1, 40, 4),
@@ -1109,4 +1121,177 @@ fn atomic_publication_and_cross_frame_rebase_stay_exact() {
     }
     assert_eq!(checked_fold(1, 2, old_mask), Err(FrameError::StaleFrame));
     assert_eq!(full_oracle(&fam2, new_mask), full_oracle(&fam, old_mask));
+}
+
+/// Production runtime boundary withdrawal witness: real `CubeExecutor`
+/// execution over stratified union, intersection, transitive recursion, and
+/// negation rules after source-ledger fact changes. Covers atomic publication
+/// of derived answers (`relation` keeps the prior committed output until
+/// `execute_plan` completes a new one), warm vs cold parity, full and partial
+/// root withdrawal, reinsertion, and coordinate-frame remapping.
+#[test]
+fn production_cube_withdrawal_and_remap_match_independent_set_oracles() {
+    let src = r#"
+        pred e(u32, u32). pred e2(u32, u32).
+        pred b(u32, u32). pred d(u32, u32). pred m(u32, u32). pred n(u32, u32).
+        b(X, Y) :- e(X, Y).
+        b(X, Y) :- e2(X, Y).
+        d(X, Y) :- e(X, Y), e2(X, Y).
+        m(X, Y) :- e(X, Y).
+        m(X, Z) :- m(X, Y), e(Y, Z).
+        n(X, Y) :- e2(X, Y), not e(X, Y).
+    "#;
+    let e_pool = [(1u32, 2u32), (2, 3), (3, 4), (4, 1)]; // directed cycle 1->2->3->4->1
+    let e2_pool = [(1u32, 2u32), (2, 4), (5, 6), (4, 1)];
+
+    let oracle = |e: &[(u32, u32)], e2: &[(u32, u32)]| -> [Vec<Vec<u32>>; 4] {
+        let mut b: Vec<Vec<u32>> = e
+            .iter()
+            .chain(e2.iter())
+            .map(|&(x, y)| vec![x, y])
+            .collect();
+        b.sort_unstable();
+        b.dedup();
+        let mut d: Vec<Vec<u32>> = e
+            .iter()
+            .filter(|x| e2.contains(x))
+            .map(|&(x, y)| vec![x, y])
+            .collect();
+        d.sort_unstable();
+        d.dedup();
+        // Independent least-fixpoint closure of e by iterative edge chaining.
+        let mut m: Vec<(u32, u32)> = e.to_vec();
+        loop {
+            let mut add = Vec::new();
+            for &(a, b) in &m {
+                for &(c, d) in &m {
+                    if b == c && !m.contains(&(a, d)) && !add.contains(&(a, d)) {
+                        add.push((a, d));
+                    }
+                }
+            }
+            let before = m.len();
+            m.extend(add);
+            if m.len() == before {
+                break;
+            }
+        }
+        let mut mr: Vec<Vec<u32>> = m.into_iter().map(|(x, y)| vec![x, y]).collect();
+        mr.sort_unstable();
+        mr.dedup();
+        let mut n: Vec<Vec<u32>> = e2
+            .iter()
+            .filter(|x| !e.contains(x))
+            .map(|&(x, y)| vec![x, y])
+            .collect();
+        n.sort_unstable();
+        n.dedup();
+        [b, d, mr, n]
+    };
+
+    let build = || -> (CubeExecutor, xlog_ir::ExecutionPlan) {
+        let mut c = Compiler::new();
+        let plan = c.compile(src).expect("compile");
+        let mut ex = CubeExecutor::new();
+        for (name, id) in c.rel_ids() {
+            ex.register_relation(*id, name);
+        }
+        (ex, plan)
+    };
+    let run_into = |ex: &mut CubeExecutor,
+                    plan: &xlog_ir::ExecutionPlan,
+                    e: &[(u32, u32)],
+                    e2: &[(u32, u32)]|
+     -> [Vec<Vec<u32>>; 4] {
+        ex.put_relation("e", e);
+        ex.put_relation("e2", e2);
+        let rep = ex.execute_plan(plan).expect("production plan runs");
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+        [
+            sorted_rows(ex, "b"),
+            sorted_rows(ex, "d"),
+            sorted_rows(ex, "m"),
+            sorted_rows(ex, "n"),
+        ]
+    };
+
+    // Transaction schedule over source-ledger masks: full -> partial withdrawal
+    // (cycle root breaks) -> empty E1 -> reinsertion -> mixed insert/delete swaps.
+    let masks: [(u32, u32); 12] = [
+        (0b1111, 0b1111),
+        (0b1101, 0b1111),
+        (0b0100, 0b1010),
+        (0b0000, 0b1010),
+        (0b0000, 0b0000),
+        (0b0011, 0b0001),
+        (0b0110, 0b0100),
+        (0b1110, 0b1110),
+        (0b0001, 0b1000),
+        (0b0010, 0b0010),
+        (0b1000, 0b0100),
+        (0b1111, 0b0110),
+    ];
+    let pick_edges = |pool: &[(u32, u32)], mask: u32| -> Vec<(u32, u32)> {
+        pool.iter()
+            .enumerate()
+            .filter(|(i, _)| mask >> i & 1 == 1)
+            .map(|(_, &edge)| edge)
+            .collect()
+    };
+
+    // Warm repeated execution on ONE production executor across transactions.
+    let (mut warm_ex, warm_plan) = build();
+    let mut prev_out: Option<[Vec<Vec<u32>>; 4]> = None;
+    for &(me, me2) in &masks {
+        let e = pick_edges(&e_pool, me);
+        let e2 = pick_edges(&e2_pool, me2);
+        // Stage source updates: `put_relation` must not publish partial derived
+        // output before `execute_plan` completes.
+        warm_ex.put_relation("e", &e);
+        if let Some(prev) = &prev_out {
+            assert_eq!(
+                sorted_rows(&warm_ex, "b"),
+                prev[0],
+                "prior committed b visible"
+            );
+            assert_eq!(
+                sorted_rows(&warm_ex, "d"),
+                prev[1],
+                "prior committed d visible"
+            );
+        }
+        warm_ex.put_relation("e2", &e2);
+        let got = run_into(&mut warm_ex, &warm_plan, &e, &e2);
+        let want = oracle(&e, &e2);
+        assert_eq!(
+            got, want,
+            "warm production withdrawal mismatch me={me} me2={me2}"
+        );
+        // Fresh cold executor on the same surviving source ledger agrees.
+        let (mut cold_ex, cold_plan) = build();
+        let cold_got = run_into(&mut cold_ex, &cold_plan, &e, &e2);
+        assert_eq!(got, cold_got, "warm and cold production executions agree");
+        prev_out = Some(got);
+    }
+
+    // Coordinate-frame remap: relabel source coordinates (x -> perm[x]) and run
+    // production again; outputs equal remapped oracle and change coordinates.
+    let perm = |x: u32| -> u32 { (x * 7) % 13 + 100 };
+    let remap_edges = |edges: &[(u32, u32)]| -> Vec<(u32, u32)> {
+        edges.iter().map(|&(a, b)| (perm(a), perm(b))).collect()
+    };
+    let e_old = pick_edges(&e_pool, 0b1111);
+    let e2_old = pick_edges(&e2_pool, 0b1011);
+    let out_old = run_into(&mut warm_ex, &warm_plan, &e_old, &e2_old);
+    let (e_new, e2_new) = (remap_edges(&e_old), remap_edges(&e2_old));
+    let out_new = run_into(&mut warm_ex, &warm_plan, &e_new, &e2_new);
+    assert_eq!(
+        out_new,
+        oracle(&e_new, &e2_new),
+        "frame-remapped production oracle match"
+    );
+    assert_ne!(
+        out_new[2], out_old[2],
+        "transitive closure moved to new coordinates"
+    );
 }
