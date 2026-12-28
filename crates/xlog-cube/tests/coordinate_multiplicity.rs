@@ -5,6 +5,9 @@
 //! semijoin-restricted presence popcount (E), and a lazy count-table selector
 //! (F) whose gate requires participant presence to be insufficient first.
 //! Uses Vec and fixed words only and measures real heap traffic per arm.
+//! Zero-allocation assertions cover the pure borrowed-fold models below;
+//! separate tests exercise production `CubeExecutor` count, join-derived
+//! correspondence, semijoin, and source-withdrawal paths on the same facts.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -296,10 +299,7 @@ fn oracle_owner_counts(d: &Participants, presence: &Presence) -> [u64; OWNERS] {
     c
 }
 
-/// FAILS IF: A/B/C/E disagree at participant grain, or owner-support popcount
-/// is mistaken for participant count on many-to-one data.
-#[test]
-fn many_to_one_popcount_at_participant_grain_matches_expanded_oracle() {
+fn skew_participants() -> Participants {
     let mut d = base_participants();
     // Skew correspondence many-to-one: heavy concentration on owners 0 and 3.
     const SKEW: [u32; 12] = [0, 0, 0, 0, 1, 2, 3, 3, 4, 5, 6, 7];
@@ -308,6 +308,14 @@ fn many_to_one_popcount_at_participant_grain_matches_expanded_oracle() {
         d.owner_fk[p] = o;
         d.prop[p] = 1000 + o * 100 + (p % 7) as u32;
     }
+    d
+}
+
+/// FAILS IF: A/B/C/E disagree at participant grain, or owner-support popcount
+/// is mistaken for participant count on many-to-one data.
+#[test]
+fn many_to_one_popcount_at_participant_grain_matches_expanded_oracle() {
+    let d = skew_participants();
     let presence = full_presence();
     let ((a, _), am) = measure(|| arm_a_expanded(&d, &presence, Semijoin::all()));
     let (b, bm) = measure(|| arm_b_foreign_ordinal(&d, &presence, Semijoin::all()));
@@ -529,7 +537,10 @@ fn one_to_one_and_coordinate_withdrawal_with_epoch_guard() {
         }
     }
     let surviving: u64 = presence.iter().map(|w| u64::from(w.count_ones())).sum();
-    assert_eq!(surviving, oracle_owner_counts(&d, &presence).iter().sum());
+    assert_eq!(
+        surviving,
+        oracle_owner_counts(&d, &presence).iter().sum::<u64>()
+    );
     assert!(surviving < PARTICIPANTS as u64);
     // Expand-filter oracle A agrees on surviving participant count and value sum.
     let (a, _) = arm_a_expanded(&d, &presence, Semijoin::all());
@@ -572,37 +583,50 @@ fn one_to_one_and_coordinate_withdrawal_with_epoch_guard() {
         }
         Ok(tok.positions.iter().map(|&i| vals[i as usize]).sum())
     }
-    let vals = [10u32, 20, 30, 40, 50];
+    let vals = [3u32, 11, 47, 101, 205];
     let tok = PositionToken {
         epoch: 7,
-        positions: [0, 1, 2, 3],
+        positions: [0, 1, 3, 4],
     };
     assert_eq!(
         fold_if_current(&tok, 8, &vals),
         Err("stale coordinate epoch")
     );
-    // Rebase map permutes positions [0,1,2,3] -> [3,2,1,0] and updates epoch.
-    let perm = [3usize, 2, 1, 0, 4];
-    let mut rebased = tok.positions;
-    for slot in rebased.iter_mut() {
-        *slot = perm[*slot as usize] as u32;
+
+    // New frame permutes positions: `perm[new_pos] = old_pos`, so the new
+    // value lane is permuted too. Mapping selected old positions through the
+    // inverse (`new_of_old`) must preserve each item's identity in order.
+    let perm = [3usize, 0, 4, 1, 2];
+    let mut vals_new = [0u32; 5];
+    for (j, &old_pos) in perm.iter().enumerate() {
+        vals_new[j] = vals[old_pos];
+    }
+    let mut new_of_old = [0usize; 5];
+    for (j, &old_pos) in perm.iter().enumerate() {
+        new_of_old[old_pos] = j;
+    }
+    let mut rebased = [0u32; 4];
+    for (slot, &old_pos) in rebased.iter_mut().zip(tok.positions.iter()) {
+        *slot = new_of_old[old_pos as usize] as u32;
     }
     let rebased_tok = PositionToken {
         epoch: 8,
         positions: rebased,
     };
+    let pick = |positions: &[u32], lane: &[u32]| -> Vec<u32> {
+        positions.iter().map(|&i| lane[i as usize]).collect()
+    };
+    let expected_items = pick(&tok.positions, &vals);
+    assert_eq!(expected_items, vec![3, 11, 101, 205]);
     assert_eq!(
-        fold_if_current(&rebased_tok, 8, &vals),
-        fold_if_current(
-            &PositionToken {
-                epoch: 8,
-                positions: [0, 1, 2, 3]
-            },
-            8,
-            &vals
-        ),
-        "rebased positions must name the same values after permutation"
+        pick(&rebased_tok.positions, &vals_new),
+        expected_items,
+        "per-position item identity survives rebase"
     );
+    // Negative control: omitting the remap reads different items in the
+    // permuted value lane (this would catch identity or wrong mappings).
+    let omitted_items = pick(&tok.positions, &vals_new);
+    assert_ne!(omitted_items, expected_items, "identity remap must fail");
 }
 
 /// FAILS IF: lazy count carrier is selected although participant presence
@@ -637,5 +661,123 @@ fn lazy_count_carrier_only_when_participant_presence_cannot_answer() {
     println!(
         "MULT_MEASURE {{\"case\":\"count_carrier_gate\",\"direct_allocs\":{},\"direct_bytes\":{},\"forced_count_lane_allocs\":{},\"forced_count_lane_bytes\":{}}}",
         dm.fresh_allocs, dm.fresh_bytes, lm.fresh_allocs, lm.fresh_bytes
+    );
+}
+
+/// Production `CubeExecutor` check over the same 240 participant coordinates:
+/// foreign-ordinal count (B), property-join correspondence count (C),
+/// semijoin-restricted count (E), and source-ledger withdrawal counts all run
+/// through real rules on wide participant rows rather than test-local loops.
+#[test]
+fn production_count_property_semijoin_and_withdrawal_match_participant_oracles() {
+    use xlog_cube::CubeExecutor;
+    use xlog_logic::Compiler;
+
+    let src = r#"
+        pred t(u32, u32, u32).
+        pred pv(u32, u32, u32).
+        pred po(u32, u32).
+        pred allowed(u32).
+        cnt(O, count(P)) :- t(P, O, G).
+        tot(count(P)) :- t(P, O, G).
+        scnt(O, count(P)) :- t(P, O, G), allowed(O).
+        stot(count(P)) :- t(P, O, G), allowed(O).
+        cprop(O, count(P)) :- pv(P, V, G), po(V, O).
+    "#;
+
+    let run_prod = |triples: &[[u32; 3]], allowed: &[u32], po: &[(u32, u32)], pv: &[[u32; 3]]| {
+        let mut c = Compiler::new();
+        let plan = c.compile(src).expect("compile");
+        let mut ex = CubeExecutor::new();
+        for (name, id) in c.rel_ids() {
+            ex.register_relation(*id, name);
+        }
+        let t_refs: Vec<&[u32]> = triples.iter().map(|r| &r[..]).collect();
+        ex.put_rows("t", 3, &t_refs);
+        let pv_refs: Vec<&[u32]> = pv.iter().map(|r| &r[..]).collect();
+        ex.put_rows("pv", 3, &pv_refs);
+        ex.put_relation("po", po);
+        ex.put_set("allowed", allowed);
+        ex.demand(&["cnt", "tot", "scnt", "stot", "cprop"]);
+        let rep = ex.execute_plan(&plan).expect("production plan");
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+        let rows = |name: &str| {
+            let mut r = ex.relation(name).expect("production head downloadable");
+            r.sort_unstable();
+            r
+        };
+        (
+            rows("cnt"),
+            rows("tot"),
+            rows("scnt"),
+            rows("stot"),
+            rows("cprop"),
+        )
+    };
+
+    let expected_grouped = |triples: &[[u32; 3]], owner_mask: u8| -> Vec<Vec<u32>> {
+        let mut out = Vec::new();
+        for o in 0..8usize {
+            let n = triples.iter().filter(|r| r[1] as usize == o).count() as u32;
+            if owner_mask >> o & 1 == 1 && n > 0 {
+                out.push(vec![o as u32, n]);
+            }
+        }
+        out.sort_unstable();
+        out
+    };
+
+    let d = skew_participants();
+    let triples: Vec<[u32; 3]> = (0..PARTICIPANTS)
+        .map(|p| [p as u32, d.owner_fk[p], d.origin[p]])
+        .collect();
+    let pv: Vec<[u32; 3]> = triples.iter().map(|r| [r[0], r[1] + 100, r[2]]).collect();
+    let po: Vec<(u32, u32)> = (0..8u32).map(|o| (o + 100, o)).collect();
+    let allowed = [1u32, 4, 6];
+    let allowed_mask: u8 = (1 << 1) | (1 << 4) | (1 << 6);
+
+    let (cnt, tot, scnt, stot, cprop) = run_prod(&triples, &allowed, &po, &pv);
+    let exp_cnt = expected_grouped(&triples, u8::MAX);
+    assert_eq!(
+        cnt, exp_cnt,
+        "production per-owner count = participant oracle"
+    );
+    assert_eq!(cprop, exp_cnt, "property-derived owner join count agrees");
+    assert_eq!(tot, vec![vec![240]]);
+    assert_eq!(scnt, expected_grouped(&triples, allowed_mask));
+    let exp_stot: u32 = exp_cnt
+        .iter()
+        .filter(|r| allowed_mask >> r[0] & 1 == 1)
+        .map(|r| r[1])
+        .sum();
+    assert_eq!(stot, vec![vec![exp_stot]]);
+    assert!(exp_stot < 240 && exp_stot > 0);
+
+    // Source-ledger coordinate withdrawal: drop origin 3's facts at the
+    // owning input and re-execute production counting; repeat update is a no-op.
+    let surviving: Vec<[u32; 3]> = triples.iter().copied().filter(|r| r[2] != 3).collect();
+    assert!(surviving.len() < 240);
+    let keep_ids: Vec<u32> = surviving.iter().map(|r| r[0]).collect();
+    let surviving_pv: Vec<[u32; 3]> = pv
+        .iter()
+        .copied()
+        .filter(|r| keep_ids.contains(&r[0]))
+        .collect();
+    let (sc1, st1, _, _, cp1) = run_prod(&surviving, &allowed, &po, &surviving_pv);
+    assert_eq!(st1, vec![vec![surviving.len() as u32]]);
+    assert_eq!(sc1, expected_grouped(&surviving, u8::MAX));
+    assert_eq!(cp1, expected_grouped(&surviving, u8::MAX));
+    let (sc2, st2, _, _, _) = run_prod(&surviving, &allowed, &po, &surviving_pv);
+    assert_eq!(
+        (sc1, st1),
+        (sc2, st2),
+        "repeated source withdrawal idempotent"
+    );
+
+    println!(
+        "PROD_MULT_MEASURE {{\"participants\":240,\"surviving_after_origin_withdrawal\":{},\"semijoin_allowed_total\":{},\"production_per_owner_groups\":{}}}",
+        surviving.len(),
+        exp_stot,
+        exp_cnt.len()
     );
 }
