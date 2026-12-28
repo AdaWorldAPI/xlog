@@ -1,0 +1,181 @@
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::time::Instant;
+
+const NP: usize = 64;
+thread_local! {
+    static ALLOC: Cell<[u64; NP]> = const { Cell::new([0; NP]) };
+    static REAL: Cell<[u64; NP]> = const { Cell::new([0; NP]) };
+    static BYTES: Cell<[u64; NP]> = const { Cell::new([0; NP]) };
+    static RNEW: Cell<[u64; NP]> = const { Cell::new([0; NP]) };
+    static FREED: Cell<[u64; NP]> = const { Cell::new([0; NP]) };
+    static PEAK: Cell<[i64; NP]> = const { Cell::new([0; NP]) };
+    static ENTRY: Cell<[i64; NP]> = const { Cell::new([0; NP]) };
+    static TLIVE: Cell<i64> = const { Cell::new(0) };
+    static RUN_BASE: Cell<i64> = const { Cell::new(0) };
+    static RUN_PEAK: Cell<i64> = const { Cell::new(0) };
+    static LASTP: Cell<usize> = const { Cell::new(usize::MAX) };
+}
+
+fn touch(p: usize) {
+    if LASTP.with(|l| l.get()) != p {
+        ENTRY.with(|e| { let mut a = e.get(); a[p] = TLIVE.with(|t| t.get()); e.set(a); });
+        PEAK.with(|pk| { let mut a = pk.get(); a[p] = 0; pk.set(a); });
+        LASTP.with(|l| l.set(p));
+    }
+}
+fn update_peak(p: usize) {
+    let rel = TLIVE.with(|t| t.get()) - ENTRY.with(|e| e.get()[p]);
+    PEAK.with(|pk| { let mut a = pk.get(); if rel > a[p] { a[p] = rel; } pk.set(a); });
+    let run_rel = TLIVE.with(|t| t.get()) - RUN_BASE.with(|b| b.get());
+    RUN_PEAK.with(|r| { if run_rel > r.get() { r.set(run_rel); } });
+}
+
+struct Counting;
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let ptr = System.alloc(l);
+        if !ptr.is_null() {
+            let p = xlog_cube::phase_probe::get().min(NP - 1);
+            touch(p);
+            ALLOC.with(|c| { let mut a = c.get(); a[p] += 1; c.set(a); });
+            BYTES.with(|c| { let mut a = c.get(); a[p] += l.size() as u64; c.set(a); });
+            TLIVE.with(|t| t.set(t.get() + l.size() as i64));
+            update_peak(p);
+        }
+        ptr
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, l: Layout) {
+        let p = xlog_cube::phase_probe::get().min(NP - 1);
+        FREED.with(|c| { let mut a = c.get(); a[p] += l.size() as u64; c.set(a); });
+        TLIVE.with(|t| t.set(t.get() - l.size() as i64));
+        System.dealloc(ptr, l);
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, l: Layout, ns: usize) -> *mut u8 {
+        let np = System.realloc(ptr, l, ns);
+        if !np.is_null() {
+            let p = xlog_cube::phase_probe::get().min(NP - 1);
+            touch(p);
+            REAL.with(|c| { let mut a = c.get(); a[p] += 1; c.set(a); });
+            RNEW.with(|c| { let mut a = c.get(); a[p] += ns as u64; c.set(a); });
+            FREED.with(|c| { let mut a = c.get(); a[p] += l.size() as u64; c.set(a); });
+            TLIVE.with(|t| t.set(t.get() + ns as i64 - l.size() as i64));
+            update_peak(p);
+        }
+        np
+    }
+}
+#[global_allocator]
+static GA: Counting = Counting;
+
+fn reset_win() {
+    xlog_cube::phase_probe::set(0);
+    LASTP.with(|l| l.set(usize::MAX));
+    ALLOC.with(|c| c.set([0; NP]));
+    REAL.with(|c| c.set([0; NP]));
+    BYTES.with(|c| c.set([0; NP]));
+    RNEW.with(|c| c.set([0; NP]));
+    FREED.with(|c| c.set([0; NP]));
+    PEAK.with(|c| c.set([0; NP]));
+    ENTRY.with(|c| c.set([0; NP]));
+    RUN_BASE.with(|b| b.set(TLIVE.with(|t| t.get())));
+    RUN_PEAK.with(|r| r.set(0));
+}
+
+fn sum_totals() -> (u64, u64, u64, i64) {
+    let a: u64 = ALLOC.with(|c| c.get().iter().sum());
+    let r: u64 = REAL.with(|c| c.get().iter().sum());
+    let b: u64 = BYTES.with(|c| c.get().iter().sum());
+    (a, r, b, RUN_PEAK.with(|r| r.get()))
+}
+
+fn print_phases(tag: &str, n: usize) {
+    let al = ALLOC.with(|c| c.get());
+    let re = REAL.with(|c| c.get());
+    let by = BYTES.with(|c| c.get());
+    let rn = RNEW.with(|c| c.get());
+    let fr = FREED.with(|c| c.get());
+    let pk = PEAK.with(|c| c.get());
+    let (ta, tr, tb, tp) = sum_totals();
+    println!("ATTR_SUM {{\"tag\":\"{}\",\"n\":{},\"fresh_allocs\":{},\"reallocs\":{},\"fresh_alloc_bytes\":{},\"peak_live_delta\":{}}}", tag, n, ta, tr, tb, tp);
+    for p in 0..NP {
+        if al[p] + re[p] > 0 || pk[p] > 0 {
+            println!("ATTR_PHASE {{\"tag\":\"{}\",\"n\":{},\"phase\":{},\"fresh_allocs\":{},\"reallocs\":{},\"fresh_alloc_bytes\":{},\"freed_bytes\":{},\"peak_live_rel\":{}}}", tag, n, p, al[p], re[p], by[p], fr[p], pk[p]);
+        }
+    }
+}
+
+fn make_exec(n: usize) -> (xlog_cube::CubeExecutor, xlog_ir::ExecutionPlan) {
+    let src = r#"
+        pred e(u32, u32). pred r(u32, u32).
+        r(X, Y) :- e(X, Y).
+        r(X, Z) :- r(X, Y), e(Y, Z).
+    "#;
+    let mut c = xlog_logic::Compiler::new();
+    let plan = c.compile(src).unwrap();
+    let mut ex = xlog_cube::CubeExecutor::new();
+    for (name, id) in c.rel_ids() { ex.register_relation(*id, name); }
+    let e: Vec<(u32, u32)> = (0..n as u32 - 1).map(|i| (i, i + 1)).collect();
+    ex.put_relation("e", &e);
+    (ex, plan)
+}
+
+#[test]
+fn attribution_suite() {
+    unsafe {
+        std::env::remove_var("XLOG_ABLATE_CONT_DECODE");
+    }
+    for n in [80usize, 160] {
+        // Cold execution on fresh executor (before final external decode); also measure ex.relation clone separately.
+        let (mut ex, plan) = make_exec(n);
+        ex.demand(&["r"]);
+        reset_win();
+        let t0 = Instant::now();
+        let r = ex.execute_plan(&plan).unwrap();
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        println!("ATTR_RUN {{\"mode\":\"cold_full\",\"n\":{},\"ms\":{:.4},\"rounds\":{},\"cont\":{:?},\"op_prepared\":{},\"op_words\":{},\"relations_added\":{},\"rows_materialized\":{}}}", n, ms, r.rounds, r.continued, r.stats.operands_prepared, r.stats.operand_words, r.stats.relations_added, r.stats.rows_materialized);
+        print_phases("cold_exec_no_external_download", n);
+
+        reset_win();
+        let t0 = Instant::now();
+        let rows = ex.relation("r").unwrap();
+        let dms = t0.elapsed().as_secs_f64() * 1e3;
+        let (a, rl, b, pk) = sum_totals();
+        println!("ATTR_DL {{\"n\":{},\"rows\":{},\"fresh_allocs\":{},\"reallocs\":{},\"bytes\":{},\"peak_live_delta\":{},\"ms\":{:.4}}}", n, rows.len(), a, rl, b, pk, dms);
+        drop(rows);
+
+        // Demand NOT naming r: does continued head still decode?
+        let (mut ex2, plan2) = make_exec(n);
+        ex2.demand(&["e"]);
+        reset_win();
+        let r2 = ex2.execute_plan(&plan2).unwrap();
+        let (a2, _, b2, _) = sum_totals();
+        let r2len = ex2.relation("r").map(|v| v.len()).unwrap_or(0);
+        println!("ATTR_DEMAND {{\"mode\":\"demand_excludes_r\",\"n\":{},\"exec_allocs\":{},\"exec_bytes\":{},\"relation_r_rows\":{},\"continued\":{:?}}}", n, a2, b2, r2len, r2.continued);
+
+        // Warm repeated execution on SAME executor (5 consecutive execute_plan calls).
+        let (mut exw, planw) = make_exec(n);
+        exw.demand(&["r"]);
+        for k in 0..5 {
+            reset_win();
+            let t0 = Instant::now();
+            let rw = exw.execute_plan(&planw).unwrap();
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            let (a, rl, b, pk) = sum_totals();
+            println!("ATTR_WARM {{\"n\":{},\"iter\":{},\"fresh_allocs\":{},\"reallocs\":{},\"bytes\":{},\"peak_live_delta\":{},\"ms\":{:.4},\"op_words\":{},\"op_prepared\":{}}}", n, k, a, rl, b, pk, ms, rw.stats.operand_words, rw.stats.operands_prepared);
+        }
+    }
+    // Decode-ablation arm: skip run_continuation egress row decoding via temporary instrumented flag.
+    unsafe { std::env::set_var("XLOG_ABLATE_CONT_DECODE", "1"); }
+    for n in [80usize, 160] {
+        let (mut ex, plan) = make_exec(n);
+        ex.demand(&["r"]);
+        reset_win();
+        let t0 = Instant::now();
+        let r = ex.execute_plan(&plan).unwrap();
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        println!("ATTR_RUN {{\"mode\":\"ablate_internal_decode\",\"n\":{},\"ms\":{:.4},\"rounds\":{},\"op_prepared\":{},\"op_words\":{},\"relation_r_len\":{:?}}}", n, ms, r.rounds, r.stats.operands_prepared, r.stats.operand_words, ex.relation("r").map(|v| v.len()));
+        print_phases("ablated_decode_exec", n);
+    }
+    unsafe { std::env::remove_var("XLOG_ABLATE_CONT_DECODE"); }
+}
