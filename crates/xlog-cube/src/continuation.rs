@@ -22,8 +22,8 @@
 //!
 //! Rows a host put for a binary member seed it. Every other recursive SCC
 //! takes `recursive_scc`. A binary member's rows are decoded once after the
-//! fixpoint, unless the executor leaves a member outside the caller's demand
-//! undecoded; a wide member's rows are its recipes' head rows over the final
+//! fixpoint, unless it is outside the caller's demand and the executor
+//! leaves it as a borrowed presence plane or undecoded; a wide member's rows are its recipes' head rows over the final
 //! planes.
 
 use lance_graph_xlog::cube::{Atom, BodyScratch, PairAnswer, PresenceAtom};
@@ -35,14 +35,19 @@ use crate::{computed, lookup, CubeExecutor, Label, Recipe, Refusal, Scc, Store};
 /// The relation ids a recipe atom carries where it reads a binary member: the
 /// member's label past this. Never a cube relation, so an atom carrying one
 /// never reaches the cube.
-const OPERAND: u32 = u32::MAX - Label::MAX as u32;
+pub(crate) const OPERAND: u32 = u32::MAX - Label::MAX as u32;
 
 /// How many atoms of one body may read a member.
 const MAX_OPERANDS: usize = 16;
 
 /// The member an atom's relation id stands for.
-fn member_of(rel: u32) -> Option<Label> {
+pub(crate) fn member_of(rel: u32) -> Option<Label> {
     (rel >= OPERAND).then(|| (rel - OPERAND) as Label)
+}
+
+/// The recipe atom relation id naming a borrowed continued member `l`.
+pub(crate) fn member_operand(l: Label) -> u32 {
+    OPERAND + u32::from(l)
 }
 
 /// One way a round derives pairs of a binary member: a recipe, its atoms over
@@ -62,6 +67,14 @@ pub(crate) struct Continuation<'p> {
     seeds: Vec<(Label, &'p RirNode)>,
     steps: Vec<Step>,
     wide: Lane<Label, Vec<Recipe>>,
+}
+
+/// How an admitted continuation's binary members leave the fixpoint: decoded
+/// into rows, left fully undecoded, or lent as presence planes to downstream
+/// recipe consumers while remaining downloadable on explicit request.
+pub(crate) struct ContinuationDelivery {
+    pub(crate) skip: Labels,
+    pub(crate) resident: Labels,
 }
 
 /// A binary member's planes. `spare` holds only pairs of `full` between rounds.
@@ -162,14 +175,16 @@ impl CubeExecutor {
     /// Run an admitted SCC to its fixpoint. The rows put for a member and its
     /// seed rules' rows are added to the cube as one relation, whose plane
     /// starts the loop; every round after that is presence only. Returns the
-    /// members' rows except those in `skip`.
+    /// members' rows except those `delivery` skips or borrows. Borrowed
+    /// members hand their final `full` plane to `store.resident` without
+    /// decoding, so downstream recipe consumers can read it as presence.
     pub(crate) fn run_continuation(
         &self,
         store: &mut Store,
         outer: &Lane<Label, u32>,
         c: &Continuation<'_>,
         put: &Lane<Label, Vec<Vec<u32>>>,
-        skip: &Labels,
+        delivery: &ContinuationDelivery,
         rounds: &mut usize,
     ) -> Result<Lane<Label, Vec<Vec<u32>>>, Refusal> {
         let resolve = |l: Label, _: usize| lookup(outer, l);
@@ -209,11 +224,6 @@ impl CubeExecutor {
         // Egress: the binary members' rows, and each wide member's witnesses
         // over the final planes projected to its columns.
         let mut out: Lane<Label, Vec<Vec<u32>>> = Lane::default();
-        for (m, p) in planes.iter() {
-            if !skip.has(m) {
-                out.put(m, Self::decode(store, &p.full)?);
-            }
-        }
         for (w, recipes) in c.wide.iter() {
             let rows = out.at(w);
             for r in recipes {
@@ -223,6 +233,16 @@ impl CubeExecutor {
                     presence.push(PresenceAtom { plane, vars });
                 }
                 rows.extend(Self::head_rows(store, r, &cube_atoms(r), &presence)?);
+            }
+        }
+        for (m, p) in planes.into_iter() {
+            if delivery.skip.has(m) {
+                continue;
+            }
+            if delivery.resident.has(m) {
+                store.resident.put(m, p.full);
+            } else {
+                out.put(m, Self::decode(store, &p.full)?);
             }
         }
         Ok(out)
