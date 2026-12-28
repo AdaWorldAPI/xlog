@@ -24,7 +24,7 @@ use xlog_ir::{ProjectExpr, RirNode};
 use xlog_logic::ArithmeticValue;
 
 use crate::lanes::Lane;
-use crate::{ground, negation, Conjuncts, CubeExecutor, Label, Recipe, Refusal, Rows, Store, TILE};
+use crate::{ground, negation, Conjuncts, CubeExecutor, Label, Recipe, Refusal, Store, TILE};
 use lance_graph_xlog::cube::{CubeRefusal, Restrict, SetExpr};
 
 /// The ids a group's bindings hold, each once, with how many hold it.
@@ -216,11 +216,11 @@ impl CubeExecutor {
         store: &mut Store,
         current: &Lane<Label, u32>,
         rules: &[(Label, &RirNode)],
-        produced: &Lane<Label, Rows>,
+        produced: &Lane<Label, Vec<Vec<u32>>>,
         read: Option<Label>,
-    ) -> Result<Lane<Label, Rows>, Refusal> {
+    ) -> Result<Lane<Label, Vec<Vec<u32>>>, Refusal> {
         let resolve = |l: Label, _: usize| crate::lookup(current, l);
-        let mut heads: Lane<Label, Rows> = Lane::default();
+        let mut heads: Lane<Label, Vec<Vec<u32>>> = Lane::default();
         let mut values: Lane<Label, Vec<bool>> = Lane::default();
         for &(head, body) in rules {
             let (rows, columns) = if let Some(l) = read {
@@ -252,10 +252,10 @@ impl CubeExecutor {
     pub(crate) fn copy_values(
         &self,
         store: &Store,
-        produced: &Lane<Label, Rows>,
+        produced: &Lane<Label, Vec<Vec<u32>>>,
         body: &RirNode,
         refused: Refusal,
-    ) -> Result<(Rows, Vec<bool>), Refusal> {
+    ) -> Result<(Vec<Vec<u32>>, Vec<bool>), Refusal> {
         let Some((rel, keep, columns)) = copied(body) else {
             return Err(refused);
         };
@@ -282,7 +282,7 @@ impl CubeExecutor {
         store: &mut Store,
         resolve: &crate::Resolve<'_>,
         c: &Counted,
-    ) -> Result<Rows, Refusal> {
+    ) -> Result<Vec<Vec<u32>>, Refusal> {
         let mut kept = None;
         c.body.visit_referenced_relations(&mut |rel| {
             let l = self.label(rel).ok();

@@ -29,7 +29,7 @@ use lance_graph_xlog::cube::{Atom, BodyScratch, PairAnswer, PresenceAtom};
 use xlog_ir::{ProjectExpr, RirNode};
 
 use crate::lanes::{Labels, Lane};
-use crate::{computed, lookup, CubeExecutor, Label, Recipe, Refusal, Rows, Scc, Store};
+use crate::{computed, lookup, CubeExecutor, Label, Recipe, Refusal, Scc, Store};
 
 /// The relation ids a recipe atom carries where it reads a binary member: the
 /// member's label past this. Never a cube relation, so an atom carrying one
@@ -85,7 +85,7 @@ impl CubeExecutor {
         store: &Store,
         outer: &Lane<Label, u32>,
         scc: &Scc<'p>,
-        put: &Lane<Label, Rows>,
+        put: &Lane<Label, Vec<Vec<u32>>>,
     ) -> Option<Continuation<'p>> {
         let members: Labels = scc.members.iter().filter(|&m| !store.wide.has(m)).collect();
         // The planes of a continuation are as long as the map, so no rule beside
@@ -167,9 +167,9 @@ impl CubeExecutor {
         store: &mut Store,
         outer: &Lane<Label, u32>,
         c: &Continuation<'_>,
-        put: &Lane<Label, Rows>,
+        put: &Lane<Label, Vec<Vec<u32>>>,
         rounds: &mut usize,
-    ) -> Result<Lane<Label, Rows>, Refusal> {
+    ) -> Result<Lane<Label, Vec<Vec<u32>>>, Refusal> {
         let resolve = |l: Label, _: usize| lookup(outer, l);
         let mut seeds = put.clone();
         for (head, body) in &c.seeds {
@@ -206,9 +206,9 @@ impl CubeExecutor {
         fixpoint(store, c, &mut planes, rounds)?;
         // Egress: the binary members' rows, and each wide member's witnesses
         // over the final planes projected to its columns.
-        let mut out: Lane<Label, Rows> = Lane::default();
+        let mut out: Lane<Label, Vec<Vec<u32>>> = Lane::default();
         for (m, p) in planes.iter() {
-            out.put(m, Self::decode(store, &p.full)?.into_iter().collect());
+            out.put(m, Self::decode(store, &p.full)?);
         }
         for (w, recipes) in c.wide.iter() {
             let rows = out.at(w);
