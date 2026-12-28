@@ -4,7 +4,9 @@ description: "The GPU CNF and CDCL substrate used by XLOG's probabilistic and ep
 ---
 
 <Note>
-For contributors — how XLOG's GPU SAT substrate works internally. This page is dense on purpose; it is not an end-user guide.
+For contributors — how XLOG's GPU SAT, MaxSAT, and joint-constraint substrates work
+internally. If you want to solve `.cnf` / `.wcnf` problems or call `JointConstraintCarrier`
+from the CLI or Python, start with [GPU SAT & MaxSAT solving](/solving/maxsat).
 </Note>
 
 XLOG's solver services provide a GPU-backed SAT engine that other subsystems call
@@ -79,9 +81,9 @@ bulk data stays on the device.
 ## Fail-Closed Budgets
 
 Hard instances can run indefinitely, so the CDCL config can cap the work with a
-conflict budget. This budget and its typed `VerifyBudgetExceeded` error have been
-available since 0.10.0. The same release added the compile-capacity
-`CompileCapacityExceeded` error for oversized D4 compilations.
+conflict budget (`max_conflicts`), surfacing exhaustion as a typed
+`VerifyBudgetExceeded` error. Oversized D4 knowledge compilations similarly fail
+closed with `CompileCapacityExceeded`.
 
 The bound is the config field `max_conflicts`. A nonzero value limits how much
 work a hard verification instance may do. If the kernel hits the budget before it
@@ -91,12 +93,34 @@ surfaces that as a typed `VerifyBudgetExceeded` error.
 A budget-exhausted result is *indeterminate*: the solver ran out of budget before
 deciding. It is never a proof of either SAT or UNSAT.
 
+## Standalone GPU Weighted Partial MaxSAT (`GpuMaxSatSolver`)
+
+`xlog-solve::GpuMaxSatSolver` extends the GPU CDCL workspace to general Boolean
+satisfiability (DIMACS `.cnf`) and weighted partial MaxSAT (`.wcnf`, supporting
+classic `p wcnf` headers and MaxSAT Evaluation `h` / weighted-soft lines via
+`WcnfInstance::from_dimacs_wcnf`):
+
+- **Incremental assumptions & GPU UNSAT cores (`sat.cu`):**
+  `GpuCdclWorkspace::solve_assumptions_ws` launches `sat_cdcl_solve_assumptions` and
+  `sat_analyze_final` on persistent learned-clause arenas, extracting conflict-clause
+  subsets over assumption literals directly on device without re-uploading or
+  rebuilding the base CNF across SAT calls.
+- **Hybrid Wallace-tree PB + stratified core-guided OLL/RC2:**
+  Instances with a small number of soft goals (`<= 48`) encode the weighted objective
+  through a compact Wallace-tree binary-adder pseudo-Boolean network and binary-search
+  over objective cost on GPU. Larger or heavily weighted instances automatically switch
+  to weight-stratified core-guided OLL/RC2 search, iteratively relaxing minimal GPU
+  UNSAT cores with totalizer cardinality networks until optimality (`optimal`) is
+  proved, hard clauses are refuted (`unsat`), or a configured `timeout_ms` /
+  `max_conflicts` budget stops search (`feasible` when an upper-bound model was found,
+  `unknown` otherwise).
+
 ## Joint Constraint Carrier
 
-Available since 0.11.0. Alongside the CNF/CDCL substrate, `xlog-cuda` carries a
-second device-resident solver for *joint label assignment*: picking one label per
-entity subject to candidate argument and role-signature constraints. It is exposed to
-Python as `pyxlog.JointConstraintCarrier`.
+Alongside the CNF/CDCL substrate, `xlog-cuda` carries a second device-resident
+solver for *joint label assignment*: picking one label per entity subject to
+candidate argument and role-signature constraints, exposed to Python as
+`pyxlog.JointConstraintCarrier`.
 
 A carrier is constructed with `(device, entities, domain_lanes, candidates,
 labels, fuel_limit, max_arity=2)`. `register_schema(catalog_sha, solver_identity)`
@@ -157,8 +181,8 @@ Several higher-level engines call the solver services:
 | --- | --- |
 | `xlog-prob` | Verification around probabilistic circuit and knowledge-compilation paths. |
 | `xlog-gpu` | Epistemic GPU planning and split-execution certification surfaces. |
-| `xlog-cli` | Diagnostic plan dumps and release validation flows. |
-| `pyxlog` | Direct Python access to the joint-constraint carrier: constructs it, runs the feasibility, top-two, and component solves, and imports the exported device buffers through DLPack. |
+| `xlog-cli` | Standalone `xlog solve` CLI for DIMACS `.cnf` / `.wcnf` instances, plus diagnostic plan dumps and release validation flows. |
+| `pyxlog` | Direct Python access to `solve_wcnf` and `solve_maxsat` (`GpuMaxSatSolver`) as well as `JointConstraintCarrier` (feasibility, top-two, and component solves with zero-copy DLPack buffer exports). |
 
 Responsibility splits cleanly. The consumer owns the *semantic contract* — what a
 SAT or UNSAT answer means for its problem. The solver service owns the mechanism:

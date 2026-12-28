@@ -1,6 +1,8 @@
 //! Global symbol interning for reversible string-to-ID mapping.
 
+#[cfg(feature = "arrow")]
 use arrow::array::{Array, DictionaryArray, StringArray, UInt32Array};
+#[cfg(feature = "arrow")]
 use arrow::datatypes::UInt32Type;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -37,6 +39,16 @@ fn registry() -> &'static RwLock<SymbolRegistry> {
 /// Thread-safe. Returns existing ID if already interned.
 pub fn intern(s: &str) -> u32 {
     intern_owned(s, None).expect("symbol registry allocation")
+}
+
+/// Look up an already-interned string's ID without mutating the registry.
+///
+/// Thread-safe and strictly read-only: returns `Some(id)` when `s` is already
+/// registered and `None` otherwise, without growing the global intern table.
+/// Note that symbol IDs are assigned in intern order (not UTF-8 lexical order).
+pub fn lookup(s: &str) -> Option<u32> {
+    let reg = registry().read().unwrap();
+    reg.to_id.get(s).copied()
 }
 
 /// Actual UTF-8 clone extent of an original symbol, without making a copy.
@@ -193,10 +205,13 @@ pub fn resolve_with_allocation_owner(
     Ok((text, owner.expect("original symbol allocation owner")))
 }
 
+type ResolveReserveFn<'a> = dyn FnMut(usize) -> crate::Result<Arc<dyn Send + Sync>> + 'a;
+type OwnedSymbolResolution = (String, Option<Arc<dyn Send + Sync>>);
+
 fn resolve_owned(
     id: u32,
-    reserve: Option<&mut dyn FnMut(usize) -> crate::Result<Arc<dyn Send + Sync>>>,
-) -> crate::Result<Option<(String, Option<Arc<dyn Send + Sync>>)>> {
+    reserve: Option<&mut ResolveReserveFn<'_>>,
+) -> crate::Result<Option<OwnedSymbolResolution>> {
     let reg = registry().read().unwrap();
     let Some(text) = reg.to_string.get(id as usize) else {
         return Ok(None);
@@ -296,14 +311,16 @@ pub fn snapshot_checked_with_allocation_owner(
     Ok((snapshot, owner.expect("original snapshot allocation owner")))
 }
 
+type SnapshotReserveFn<'a> =
+    dyn FnMut(usize, usize) -> Result<Arc<dyn Send + Sync>, SymbolSnapshotError> + 'a;
+type OwnedSnapshotResult = (SymbolSnapshot, Option<Arc<dyn Send + Sync>>);
+
 fn snapshot_owned(
     ids: &[u32],
     max_entries: usize,
     max_utf8_bytes: usize,
-    reserve: Option<
-        &mut dyn FnMut(usize, usize) -> Result<Arc<dyn Send + Sync>, SymbolSnapshotError>,
-    >,
-) -> Result<(SymbolSnapshot, Option<Arc<dyn Send + Sync>>), SymbolSnapshotError> {
+    reserve: Option<&mut SnapshotReserveFn<'_>>,
+) -> Result<OwnedSnapshotResult, SymbolSnapshotError> {
     if ids.len() > max_entries {
         return Err(SymbolSnapshotError::EntryLimit {
             requested: ids.len(),
@@ -359,6 +376,7 @@ pub fn memory_usage() -> usize {
 }
 
 /// Convert a column of symbol IDs to Arrow DictionaryArray.
+#[cfg(feature = "arrow")]
 pub fn to_arrow(ids: &[u32]) -> DictionaryArray<UInt32Type> {
     use std::collections::HashSet;
 
@@ -384,6 +402,7 @@ pub fn to_arrow(ids: &[u32]) -> DictionaryArray<UInt32Type> {
 }
 
 /// Convert Arrow DictionaryArray back to symbol IDs.
+#[cfg(feature = "arrow")]
 pub fn from_arrow(arr: &DictionaryArray<UInt32Type>) -> Vec<u32> {
     let dict = arr
         .values()
@@ -513,6 +532,18 @@ mod tests {
             assert_eq!(final_snapshot.entries()[0].1.as_ref(), "old-left");
             assert_eq!(final_snapshot.entries()[1].1.as_ref(), "old-right");
         });
+    }
+
+    #[test]
+    #[serial]
+    fn test_lookup_is_read_only() {
+        setup();
+        assert_eq!(lookup("missing"), None);
+        assert_eq!(count(), 0);
+        let id = intern("present");
+        assert_eq!(lookup("present"), Some(id));
+        assert_eq!(lookup("still-missing"), None);
+        assert_eq!(count(), 1);
     }
 
     #[test]
@@ -659,6 +690,7 @@ mod tests {
         assert!(mem < 10_000_000, "memory usage {} exceeds 10MB", mem);
     }
 
+    #[cfg(feature = "arrow")]
     #[test]
     #[serial]
     fn test_arrow_roundtrip() {

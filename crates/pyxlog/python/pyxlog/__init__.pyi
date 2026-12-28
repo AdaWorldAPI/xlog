@@ -9,15 +9,18 @@ the extension.
 
 from __future__ import annotations
 
-from typing import Any, Iterator, Optional
-
 # Re-export the full public surface of the native module.
 from pyxlog._native import (
-    # Module constant
+    # Native build identity
     __version__ as __version__,
+    __git_sha__ as __git_sha__,
+    __features__ as __features__,
+    __cuda_arch__ as __cuda_arch__,
     register_process_resource_observer as register_process_resource_observer,
     resource_observer_device_certificate as resource_observer_device_certificate,
     NativeCausalModel as NativeCausalModel,
+    NativeCausalCache as NativeCausalCache,
+    NativeHiddenState as NativeHiddenState,
     NativeGridWorldModel as NativeGridWorldModel,
     NativeFunctionResultNonFiniteError as NativeFunctionResultNonFiniteError,
     NativeAcquisitionMask as NativeAcquisitionMask,
@@ -76,6 +79,9 @@ from pyxlog._native import (
     IlpProgramFactory as IlpProgramFactory,
     CompiledIlpProgram as CompiledIlpProgram,
     IlpTaggedCreditDeviceResult as IlpTaggedCreditDeviceResult,
+    evaluate_soft_ensemble_and_grads as evaluate_soft_ensemble_and_grads,
+    evaluate_soft_ensemble_vjp as evaluate_soft_ensemble_vjp,
+    fit_soft_rule_ensemble as fit_soft_rule_ensemble,
     # DLPack / Arrow utilities
     dlpack_roundtrip as dlpack_roundtrip,
     dlpack_is_cuda as dlpack_is_cuda,
@@ -100,87 +106,3 @@ try:
     )
 except ImportError:
     pass
-
-
-class AsyncEvaluation:
-    def done(self) -> bool: ...
-    def cancel(self) -> bool: ...
-    def cancelled(self) -> bool: ...
-    def exception(self, timeout: Optional[float] = None) -> BaseException | None: ...
-    def result(self, timeout: Optional[float] = None) -> Any: ...
-    def __await__(self) -> Any: ...
-
-
-class LogicQueryChunk:
-    relation_name: str
-    columns: list[str]
-    sort_labels: list[str]
-    tensors: list[Any]
-    offset: int
-    num_rows: int
-    is_true: bool
-
-
-class _RuntimeSessionApiMixin:
-    def evaluate_async(self, *args: Any, **kwargs: Any) -> AsyncEvaluation: ...
-    def progress_stats(self) -> dict[str, Any]: ...
-    def put_temporal_relation(
-        self,
-        name: str,
-        dlpack_columns: Any,
-        *,
-        timestamp_column: str,
-        dataset_id: Optional[str] = None,
-        row_hashes: Optional[list[str]] = None,
-        field_hashes: Optional[dict[str, list[str]]] = None,
-        uncertainty: Any = None,
-        stream_id: Optional[str] = None,
-        order_column: Optional[str] = None,
-        source: Optional[str] = None,
-        process_boundary: Optional[str] = None,
-        temporal_order: Any = None,
-    ) -> dict[str, Any]: ...
-    def temporal_provenance(self, name: Optional[str] = None) -> dict[str, Any]: ...
-
-
-def put_temporal_relation(
-    session: Any,
-    name: str,
-    dlpack_columns: Any,
-    *,
-    timestamp_column: str,
-    dataset_id: Optional[str] = None,
-    row_hashes: Any = None,
-    field_hashes: Any = None,
-    uncertainty: Any = None,
-    stream_id: Optional[str] = None,
-    order_column: Optional[str] = None,
-    source: Optional[str] = None,
-    process_boundary: Optional[str] = None,
-    temporal_order: Any = None,
-) -> dict[str, Any]: ...
-
-
-def temporal_provenance(session: Any, name: str) -> dict[str, Any]: ...
-
-
-class _StreamingResultMixin:
-    def iter_chunks(self, chunk_rows: int = 1024) -> Iterator[LogicQueryChunk]: ...
-    def iter_query_chunks(self, chunk_rows: int = 1024) -> Iterator[LogicQueryChunk]: ...
-
-
-# Package runtime extensions installed on the imported native classes:
-# def evaluate_async(self, *args: Any, **kwargs: Any) -> AsyncEvaluation: ...
-# def progress_stats(self) -> dict[str, Any]: ...
-# def put_temporal_relation(self, name: str, dlpack_columns: Any, *, timestamp_column: str, dataset_id: Optional[str] = None, row_hashes: Optional[list[str]] = None, field_hashes: Optional[dict[str, list[str]]] = None, uncertainty: Any = None, stream_id: Optional[str] = None, order_column: Optional[str] = None, source: Optional[str] = None, process_boundary: Optional[str] = None, temporal_order: Any = None) -> dict[str, Any]: ...
-# def temporal_provenance(self, name: Optional[str] = None) -> dict[str, Any]: ...
-# def iter_chunks(self, chunk_rows: int = 1024) -> Iterator[LogicQueryChunk]: ...
-# def iter_query_chunks(self, chunk_rows: int = 1024) -> Iterator[LogicQueryChunk]: ...
-# memory_mb: Optional[int] = None
-
-
-# Neural lineage package extensions:
-# def nn4_lineage(self, name: Optional[str] = None) -> dict[str, Any]: ...
-# def record_nn4_influence(self, name: str, *, query: str, changed_acceptance: bool, before: Any = None, after: Any = None, evidence: Optional[dict[str, Any]] = None) -> dict[str, Any]: ...
-# nn/4 lineage keys: checkpoint_hash, split_hashes, calibration_metrics,
-# cuda_device, influence_audit {registration, records}
