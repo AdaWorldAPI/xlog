@@ -138,7 +138,6 @@
 //! with only some of its rules applied.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fmt;
 
 use lance_graph_contract::codebook::Codebook;
@@ -157,7 +156,7 @@ use xlog_logic::ast::CompOp;
 use xlog_logic::{ArithmeticValue, MagicSetReport, MagicSetRewrite, MagicSetStatus};
 
 use ground::Grounded;
-use negation::{Negated, Without};
+use negation::{Negated, NegatedCache, Without};
 pub use values::ValueRefusal;
 use values::{Order, Test, Typed, Values};
 
@@ -573,7 +572,7 @@ struct Store {
     /// the values that differ from themselves.
     nothing: Option<u32>,
     /// The negated atoms prepared so far, by [`negation::key`].
-    negated: HashMap<(String, bool), Negated>,
+    negated: NegatedCache,
     /// The relations holding counts, and which of their columns do. Their
     /// rows never enter the cube.
     values: Lane<Label, Vec<bool>>,
@@ -1355,7 +1354,7 @@ impl CubeExecutor {
             filters: Conjuncts::default(),
             order_types: Vec::new(),
             nothing: None,
-            negated: HashMap::new(),
+            negated: NegatedCache::default(),
             values: Lane::default(),
             universe: None,
         };
