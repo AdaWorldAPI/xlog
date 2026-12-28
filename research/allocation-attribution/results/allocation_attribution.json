@@ -1,6 +1,6 @@
 {
   "baseline_origin_main": "e552cc9479a2ce97c43f6c5ce09fd10917859373",
-  "measured_head": "e552cc9479a2ce97c43f6c5ce09fd10917859373",
+  "measured_head": "a4d9ad7ddf65c9772088ab30c757b48e54609760",
   "metric_definitions": {
     "fresh_allocs": "count of GlobalAlloc::alloc calls (excludes realloc calls)",
     "reallocs": "count of GlobalAlloc::realloc calls (counted separately)",
@@ -117,6 +117,16 @@
       {
         "tag": "cold_exec_no_external_download",
         "n": 160,
+        "phase": 0,
+        "fresh_allocs": 96,
+        "reallocs": 3,
+        "fresh_alloc_bytes": 14570,
+        "freed_bytes": 3200,
+        "peak_live_rel": 11774
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 160,
         "phase": 10,
         "fresh_allocs": 190,
         "reallocs": 18,
@@ -158,11 +168,21 @@
         "tag": "cold_exec_no_external_download",
         "n": 160,
         "phase": 21,
-        "fresh_allocs": 101,
-        "reallocs": 3,
-        "fresh_alloc_bytes": 14645,
-        "freed_bytes": 150812,
+        "fresh_allocs": 5,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 75,
+        "freed_bytes": 147612,
         "peak_live_rel": 75
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 80,
+        "phase": 0,
+        "fresh_allocs": 96,
+        "reallocs": 3,
+        "fresh_alloc_bytes": 11282,
+        "freed_bytes": 3200,
+        "peak_live_rel": 8486
       },
       {
         "tag": "ablated_decode_exec",
@@ -198,11 +218,21 @@
         "tag": "ablated_decode_exec",
         "n": 80,
         "phase": 21,
-        "fresh_allocs": 101,
-        "reallocs": 3,
-        "fresh_alloc_bytes": 11357,
-        "freed_bytes": 43524,
+        "fresh_allocs": 5,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 75,
+        "freed_bytes": 40324,
         "peak_live_rel": 75
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 160,
+        "phase": 0,
+        "fresh_allocs": 96,
+        "reallocs": 3,
+        "fresh_alloc_bytes": 14570,
+        "freed_bytes": 3200,
+        "peak_live_rel": 11774
       },
       {
         "tag": "ablated_decode_exec",
@@ -238,10 +268,10 @@
         "tag": "ablated_decode_exec",
         "n": 160,
         "phase": 21,
-        "fresh_allocs": 101,
-        "reallocs": 3,
-        "fresh_alloc_bytes": 14645,
-        "freed_bytes": 47460,
+        "fresh_allocs": 5,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 75,
+        "freed_bytes": 44260,
         "peak_live_rel": 75
       }
     ],
@@ -253,7 +283,7 @@
         "reallocs": 0,
         "bytes": 101120,
         "peak_live_delta": 101120,
-        "ms": 0.5988
+        "ms": 0.6494
       },
       {
         "n": 160,
@@ -262,7 +292,7 @@
         "reallocs": 0,
         "bytes": 407040,
         "peak_live_delta": 407040,
-        "ms": 2.6303
+        "ms": 2.8482
       }
     ],
     "ATTR_DEMAND": [
@@ -295,7 +325,7 @@
         "reallocs": 29,
         "bytes": 241541,
         "peak_live_delta": 250964,
-        "ms": 7.2345,
+        "ms": 7.5041,
         "op_words": 50560,
         "op_prepared": 79
       },
@@ -306,7 +336,7 @@
         "reallocs": 29,
         "bytes": 241541,
         "peak_live_delta": 250548,
-        "ms": 7.3528,
+        "ms": 7.5605,
         "op_words": 50560,
         "op_prepared": 79
       },
@@ -317,7 +347,7 @@
         "reallocs": 29,
         "bytes": 241541,
         "peak_live_delta": 250548,
-        "ms": 7.291,
+        "ms": 7.4796,
         "op_words": 50560,
         "op_prepared": 79
       },
@@ -328,7 +358,7 @@
         "reallocs": 29,
         "bytes": 241541,
         "peak_live_delta": 250548,
-        "ms": 7.2839,
+        "ms": 7.3603,
         "op_words": 50560,
         "op_prepared": 79
       },
@@ -339,7 +369,7 @@
         "reallocs": 29,
         "bytes": 241541,
         "peak_live_delta": 250548,
-        "ms": 7.268,
+        "ms": 7.3751,
         "op_words": 50560,
         "op_prepared": 79
       },
@@ -350,7 +380,7 @@
         "reallocs": 33,
         "bytes": 805069,
         "peak_live_delta": 889756,
-        "ms": 28.2504,
+        "ms": 28.8605,
         "op_words": 203520,
         "op_prepared": 159
       },
@@ -361,7 +391,7 @@
         "reallocs": 33,
         "bytes": 805069,
         "peak_live_delta": 889340,
-        "ms": 28.8014,
+        "ms": 29.4031,
         "op_words": 203520,
         "op_prepared": 159
       },
@@ -372,7 +402,7 @@
         "reallocs": 33,
         "bytes": 805069,
         "peak_live_delta": 889340,
-        "ms": 28.5316,
+        "ms": 29.1687,
         "op_words": 203520,
         "op_prepared": 159
       },
@@ -383,7 +413,7 @@
         "reallocs": 33,
         "bytes": 805069,
         "peak_live_delta": 889340,
-        "ms": 28.6975,
+        "ms": 28.9932,
         "op_words": 203520,
         "op_prepared": 159
       },
@@ -394,7 +424,7 @@
         "reallocs": 33,
         "bytes": 805069,
         "peak_live_delta": 889340,
-        "ms": 28.3678,
+        "ms": 29.0215,
         "op_words": 203520,
         "op_prepared": 159
       }
@@ -403,7 +433,7 @@
       {
         "mode": "cold_full",
         "n": 80,
-        "ms": 7.7068,
+        "ms": 7.736,
         "rounds": 79,
         "cont": [
           "r"
@@ -416,7 +446,7 @@
       {
         "mode": "cold_full",
         "n": 160,
-        "ms": 28.0612,
+        "ms": 28.4107,
         "rounds": 159,
         "cont": [
           "r"
@@ -428,14 +458,14 @@
       },
       {
         "n": 80,
-        "ms": 5.9539,
+        "ms": 6.0298,
         "rounds": 79,
         "op_prepared": 79,
         "op_words": 50560
       },
       {
         "n": 160,
-        "ms": 22.6491,
+        "ms": 23.0044,
         "rounds": 159,
         "op_prepared": 159,
         "op_words": 203520
@@ -451,12 +481,12 @@
       "exec_reallocs": 29,
       "exec_fresh_bytes": 241541,
       "exec_peak_live_delta": 250964,
-      "exec_ms": 7.2006,
+      "exec_ms": 7.1656,
       "download_fresh_allocs": 3161,
       "download_reallocs": 0,
       "download_fresh_bytes": 101120,
       "download_peak_live_delta": 101120,
-      "download_ms": 0.2707,
+      "download_ms": 0.2798,
       "operands_prepared": 79,
       "operand_words": 50560
     },
@@ -475,7 +505,7 @@
       "reallocs": 29,
       "fresh_bytes": 241541,
       "peak_live_delta": 250964,
-      "ms": 6.8231,
+      "ms": 6.863,
       "rounds": 79,
       "operand_words": 50560
     },
@@ -487,7 +517,7 @@
       "reallocs": 29,
       "fresh_bytes": 241541,
       "peak_live_delta": 250548,
-      "ms": 6.84,
+      "ms": 6.8218,
       "rounds": 79,
       "operand_words": 50560
     },
@@ -499,7 +529,7 @@
       "reallocs": 29,
       "fresh_bytes": 241541,
       "peak_live_delta": 250548,
-      "ms": 6.7136,
+      "ms": 6.7059,
       "rounds": 79,
       "operand_words": 50560
     },
@@ -511,7 +541,7 @@
       "reallocs": 29,
       "fresh_bytes": 241541,
       "peak_live_delta": 250548,
-      "ms": 6.7268,
+      "ms": 6.7148,
       "rounds": 79,
       "operand_words": 50560
     },
@@ -523,7 +553,7 @@
       "reallocs": 29,
       "fresh_bytes": 241541,
       "peak_live_delta": 250548,
-      "ms": 6.7339,
+      "ms": 6.7136,
       "rounds": 79,
       "operand_words": 50560
     },
@@ -535,12 +565,12 @@
       "exec_reallocs": 33,
       "exec_fresh_bytes": 805069,
       "exec_peak_live_delta": 889756,
-      "exec_ms": 26.325,
+      "exec_ms": 26.7652,
       "download_fresh_allocs": 12721,
       "download_reallocs": 0,
       "download_fresh_bytes": 407040,
       "download_peak_live_delta": 407040,
-      "download_ms": 1.2565,
+      "download_ms": 1.2558,
       "operands_prepared": 159,
       "operand_words": 203520
     },
@@ -559,7 +589,7 @@
       "reallocs": 33,
       "fresh_bytes": 805069,
       "peak_live_delta": 889756,
-      "ms": 26.7885,
+      "ms": 26.7693,
       "rounds": 159,
       "operand_words": 203520
     },
@@ -571,7 +601,7 @@
       "reallocs": 33,
       "fresh_bytes": 805069,
       "peak_live_delta": 889340,
-      "ms": 27.0594,
+      "ms": 27.2162,
       "rounds": 159,
       "operand_words": 203520
     },
@@ -583,7 +613,7 @@
       "reallocs": 33,
       "fresh_bytes": 805069,
       "peak_live_delta": 889340,
-      "ms": 26.7141,
+      "ms": 26.7137,
       "rounds": 159,
       "operand_words": 203520
     },
@@ -595,7 +625,7 @@
       "reallocs": 33,
       "fresh_bytes": 805069,
       "peak_live_delta": 889340,
-      "ms": 26.47,
+      "ms": 26.6057,
       "rounds": 159,
       "operand_words": 203520
     },
@@ -607,7 +637,7 @@
       "reallocs": 33,
       "fresh_bytes": 805069,
       "peak_live_delta": 889340,
-      "ms": 27.9809,
+      "ms": 26.4673,
       "rounds": 159,
       "operand_words": 203520
     }

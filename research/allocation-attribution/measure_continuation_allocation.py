@@ -74,15 +74,14 @@ def apply_source_instrumentation(saved):
 
 
 def run_cargo_test(test_name):
+    # Preserve the caller's RUSTUP_HOME, CARGO_HOME, PATH and toolchain defaults: only set build
+    # profile/target knobs when not already supplied. Never redirect rustup homes to /tmp implicitly.
     env = dict(os.environ)
-    env.update({
-        "RUSTUP_HOME": os.environ.get("RUSTUP_HOME", "/tmp/rustup"),
-        "CARGO_HOME": os.environ.get("CARGO_HOME", "/tmp/cargo"),
-        "CARGO_TARGET_DIR": os.environ.get("CARGO_TARGET_DIR", "/tmp/cube-target"),
-        "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0",
-        "CARGO_INCREMENTAL": "0", "CARGO_BUILD_JOBS": "1", "MALLOC_ARENA_MAX": "1",
-    })
-    env["PATH"] = env["CARGO_HOME"] + "/bin:" + env.get("PATH", "")
+    for key, val in (
+        ("CARGO_PROFILE_DEV_DEBUG", "0"), ("CARGO_PROFILE_TEST_DEBUG", "0"),
+        ("CARGO_INCREMENTAL", "0"), ("CARGO_BUILD_JOBS", "1"), ("MALLOC_ARENA_MAX", "1"),
+    ):
+        env.setdefault(key, val)
     p = subprocess.run(
         ["cargo", "test", "--manifest-path", "Cargo.toml", "--test", test_name,
          "--", "--nocapture", "--test-threads=1"],

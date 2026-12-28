@@ -3,7 +3,7 @@
 Reproduce both public-boundary measurements and temporary source-instrumented phase attribution from the checkout root:
 `python3 research/allocation-attribution/measure_continuation_allocation.py`
 
-The script restores `src/lib.rs` and `src/continuation.rs` byte-for-byte in `finally` and deletes its temporary test file; no patch files are written or committed. Probe source template lives in `probe_test.rs.txt` (never compiled unless copied by the script).
+The script restores `src/lib.rs` and `src/continuation.rs` byte-for-byte in `finally` and deletes its temporary test file; no patch files are written or committed. The script preserves inherited `RUSTUP_HOME`, `CARGO_HOME` and `PATH` (pass alternatives explicitly if needed). Probe source template lives in `probe_test.rs.txt` (never compiled unless copied by the script).
 
 Baseline audited: `origin/main` `e08afbdb690c54c98feba6effac9a5edd0f39684`. Workload: binary transitive closure `r(X,Z) :- r(X,Y), e(Y,Z)` over chain `e` with `N=80` (3,160 closure pairs) and `N=160` (12,720 pairs). Both runs took the presence continuation (`report.continued == ["r"]`, `rounds` 79 and 159).
 
@@ -24,12 +24,12 @@ Baseline audited: `origin/main` `e08afbdb690c54c98feba6effac9a5edd0f39684`. Work
 ## Phase attribution (temporary uncommitted phase tags; exact source restoration verified)
 | Code region | N=80: fresh allocs / fresh alloc B / phase peak live rel | N=160: fresh allocs / fresh alloc B / phase peak live rel |
 |---|---|---|
-| Unbracketed plan prelude/other (index 0) | 96 allocs (+3 realloc), 11,282 B | 0 recorded (placement depends on where the first phase-tag switch lands) |
+| Unbracketed plan prelude/other (index 0) | 96 allocs (+3 realloc), 11,282 B, peak 8,486 B | 96 allocs (+3 realloc), 14,570 B, peak 11,774 B |
 | Continuation seed setup & plane init (index 10) | 110 allocs (+16 realloc), 29,280 B, peak 25,598 B | 190 allocs (+18 realloc), 45,288 B, peak 36,486 B |
 | **Semi-naive fixpoint rounds (index 11)** | **10 allocs, 0 realloc, 23,312 B, peak 23,312 B** (79 rounds) | **10 allocs, 0 realloc, 30,992 B, peak 30,992 B** (159 rounds) |
 | **Egress `Self::decode` to `Vec<Vec<u32>>` (index 12)** | **3,162 allocs, 0 realloc, 101,216 B, peak 101,216 B** | **12,722 allocs, 0 realloc, 407,136 B, peak 407,136 B** |
 | Post-continuation `distinct` + `store.keep` + `produced` (index 20) | 7 allocs, 10 reallocs, 76,376 B fresh (+realloc new sizes separate), peak 109,016 B | 7 allocs, 12 reallocs, 307,008 B fresh, peak 437,952 B |
-| `self.out` + Report construction (index 21) | 5 allocs (+3 realloc), 75 B fresh | 101 allocs (+3 realloc), 14,645 B fresh |
+| `self.out` + Report construction (index 21) | 5 allocs, 75 B fresh (no realloc) | 5 allocs, 75 B fresh (no realloc) |
 | Count-only consumption (`PairAnswer::pairs()` sum, index 30) | **0 allocs, 0 B** | **0 allocs, 0 B** |
 | Borrowed plane consumption (`rows()` word scan + `contains` probes, index 31) | **0 allocs, 0 B** | **0 allocs, 0 B** |
 

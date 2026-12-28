@@ -69,6 +69,7 @@ unsafe impl GlobalAlloc for Counting {
 static GA: Counting = Counting;
 
 fn reset_win() {
+    xlog_cube::phase_probe::set(0);
     LASTP.with(|l| l.set(usize::MAX));
     ALLOC.with(|c| c.set([0; NP]));
     REAL.with(|c| c.set([0; NP]));
