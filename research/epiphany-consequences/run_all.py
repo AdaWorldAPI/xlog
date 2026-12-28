@@ -8,6 +8,9 @@ import consumers
 import multiplicity_cases
 import presence_continuation
 import synthesis
+import numerical_admission
+import keep_fold
+import sufficiency
 
 HERE = pathlib.Path(__file__).resolve().parent
 RES = HERE / "results"
@@ -20,6 +23,9 @@ MODULES = {
     "amendment_soa": amendment_soa,
     "consumers": consumers,
     "synthesis": synthesis,
+    "numerical_admission": numerical_admission,
+    "keep_fold": keep_fold,
+    "sufficiency": sufficiency,
 }
 
 def main():

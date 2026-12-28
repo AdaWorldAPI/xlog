@@ -6,6 +6,8 @@ uses-per-change rate q, and (c) validity guards / re-anchoring / typed refusals.
 Minimum-information state and minimum-cost state are kept separate (CR-073).
 """
 import json
+from keep_fold import keep_vs_fold
+from numerical_admission import max_chain_for_budget
 
 # HELIX-ELIM-01 / CR-018 elimination classes
 REP_NATIVE = "representation-native"
@@ -66,11 +68,19 @@ def choose(carrier_req, demand, interventions, continuation, numeric):
     if carrier_req == "moments":
         eps_total = numeric.get("total_tolerance", 0.05)
         eps_step = numeric.get("per_step_tolerance", 0.004)
-        max_chain = max(1, int(eps_total // eps_step))
+        L = float(continuation.get("error_gain", 1.0))  # continuation-driven amplification per merge step
+        e0 = float(continuation.get("anchor_error", 0.0))
+        max_chain = max_chain_for_budget(L, eps_step, eps_total, e0) if not exact else 10**9
+        has_trusted_reanchor = bool(continuation.get("trusted_reanchor_available", True))
+        horizon = int(continuation.get("required_horizon_steps", 0))
+        # Material use of continuation: if amplification cannot be re-anchored from a trusted reference and horizon exceeds chain limit -> refuse lossy carrier
+        if not exact and (max_chain < 0 or (horizon > max_chain and not has_trusted_reanchor)):
+            return refuse(f"gain-aware error budget exceeded before horizon ({horizon}) with max safe chain {max_chain} (L={L}, E0={e0}) and no trusted reference re-anchor in continuation contract")
         return {**base, "carrier": "origin-rebased mergeable power sums (T0, T1, T2) about declared origin A", "elimination_class": SUFF_STAT,
-                "strategy": "merge by origin-shift law (d = A_local - A_new); normalize on read; re-anchor from reconstructed state at chain limit",
+                "strategy": "merge by origin-shift law (d = A_local - A_new); normalize on read; re-anchor from trusted reference at chain limit",
                 "guards": ["origin A in context key (row-only guards fail on zero-row rebase)", "refuse BF16 uncentered S2 near large mean (measured 25.42 vs 0.01 variance)"],
-                "reanchor_or_refusal": f"max chain length {max_chain} under linear worst-case n*eps_step bound ({eps_total}/{eps_step}); rebase from reconstructed state (closed-loop codec rule), never free-running" if not exact else "exact integer/limb accumulator -> unbounded merge length within limb bounds"}
+                "reanchor_or_refusal": (f"EXACT gain-aware max chain {max_chain} for L={L}, eps_step={eps_step}, E0={e0}, budget={eps_total} via E(n) <= L^n*E0 + eps*(L^n-1)/(L-1); re-anchor ONLY from independent trusted reference (re-encoding degraded state refused)" if not exact else "exact integer/limb accumulator -> unbounded merge length within limb bounds"),
+                "continuation_used": {"error_gain": L, "anchor_error": e0, "trusted_reanchor_available": has_trusted_reanchor}}
 
     if carrier_req == "relu_linear_readout":
         if not demand.get("slopes_grouped"):
@@ -89,6 +99,12 @@ def choose(carrier_req, demand, interventions, continuation, numeric):
                 "guards": ["declare rounding point of reference", "slope changes invalidate folded table"]}
 
     if carrier_req == "full_changing_query_softmax":
+        # Continuation decides whether query identity stays fixed across admitted merges:
+        if continuation.get("query_fixed_across_merges", False) and numeric["kind"] in ("exact", "approximate"):
+            return {**base, "carrier": "fixed-query exp mass (max_shift, mass_sum) with exact integer multiplicity m_c", "elimination_class": SUFF_STAT,
+                    "strategy": "merge blocks with common max-shift rescale exp(m_local - m_common); refuse blocks whose underflow exceeds declared epsilon",
+                    "guards": ["common max-shift metadata carried across continuation", "query identity fixed by continuation contract"],
+                    "continuation_used": {"query_fixed_across_merges": True}}
         if demand.get("require_bounded_mergeable_state"):
             if numeric["kind"] == "approximate" and numeric.get("tolerance_declared"):
                 return {**base, "carrier": "bounded linear-kernel feature state phi(q)phi(k) (approximation, NOT exact softmax)", "elimination_class": CAL_TABLE,
@@ -105,6 +121,8 @@ def choose(carrier_req, demand, interventions, continuation, numeric):
                 "guards": ["opset/domain contract (opset 23 in #2533)", "KV-cache input outside contract -> typed refusal (as in #2533)"]}
 
     if carrier_req == "counterfactual_worlds":
+        if not continuation.get("source_ledger_available", True) and "rebase" in interventions.get("permitted", ["rebase"]):
+            return refuse("continuation lacks source ledger but permitted interventions include rebase/withdrawal: cannot rebase from trusted sources")
         return {**base, "carrier": "shared resident base A + sparse signed entries (r, c, delta, world_mask)", "elimination_class": DERIV_REUSE,
                 "strategy": "apply D[q] before carry each hop; nonlinear steps applied per world at hop boundary; rebase from source ledger with world masks",
                 "guards": ["identical basis & frame version before sharing entry under world mask", "source ledger for withdrawal (double-withdrawal negative control)", "never combine world changes in columns after nonlinear hop"]}
@@ -112,9 +130,19 @@ def choose(carrier_req, demand, interventions, continuation, numeric):
     if carrier_req == "scan_or_rnn_continuation":
         if demand.get("nonuniform_sequence_lens_without_mask_contract"):
             return refuse("non-uniform sequence_lens without declared masking continuation law refused (matches #2534 Tract CommonRec boundary)")
+        # Continuation decides whether cross-query state retention is mandatory vs replayable from retained inputs/checkpoints:
+        replayable = bool(continuation.get("replayable_from_inputs", False)) and bool(continuation.get("inputs_retained", False))
+        if demand.get("derive_on_read_without_state_retention"):
+            if not replayable:
+                return refuse("continuation inputs are discarded/non-replayable: cross-query state cannot be eliminated; evaluation requires retained continuation lanes")
+            return {**base, "carrier": "checkpointed state in bounded value lanes + replay from retained inputs/checkpoints on read (no cross-query state retention)", "elimination_class": DERIV_REUSE,
+                    "strategy": f"replay from sparse checkpoints (spacing {continuation.get('checkpoint_spacing', 16)}) to demanded positions; materialize only demanded rows",
+                    "guards": ["retained input log and checkpoint spacing in continuation contract", "output history demand-selected"],
+                    "continuation_used": {"replayable_from_inputs": True, "checkpoint_spacing": continuation.get("checkpoint_spacing", 16)}}
         return {**base, "carrier": "hidden state in SoA value lanes per active lane ordinal; transition law registered", "elimination_class": DERIV_REUSE,
                 "strategy": "step state lanes through all time steps; materialize output rows ONLY at demanded time positions",
-                "guards": ["output history is demand-selected, not the continuation state itself"]}
+                "guards": ["output history is demand-selected, not the continuation state itself"],
+                "continuation_used": {"replayable_from_inputs": replayable}}
 
     if carrier_req == "ledger_money":
         if numeric.get("requested_physical_type") == "bf16":
@@ -153,17 +181,32 @@ def run():
     for k in ("occurrence_from_presence_only_REFUSED", "relu_ungrouped_REFUSED", "softmax_bounded_exact_REFUSED", "scan_nonuniform_REFUSED", "money_bf16_REFUSED", "cycle_naive_dred_REFUSED"):
         assert cases[k]["refused"], k
 
-    # Keep-or-fold whole-path choice for one carrier across q values (minimum-cost state != minimum-information state):
-    # C_maint_per_change = 600, c_read_maintained = 0.2*200? Use concrete per-query totals:
-    # Maintaining materialized view: fixed build+amortized maintenance per change M = 600 cost units, per-query read 200 units.
-    # Pure on-demand derivation: 0 per-change maintenance, per-query derivation 2500 units (full query demand), or 25 units (narrow 1% demand query).
+    # Continuation parameter materially affects admission — executable assertions across 4 independent pairs:
+    c_a = choose("scan_or_rnn_continuation", {"derive_on_read_without_state_retention": True}, {}, {"replayable_from_inputs": True, "inputs_retained": True}, {"kind": "exact"})
+    c_b = choose("scan_or_rnn_continuation", {"derive_on_read_without_state_retention": True}, {}, {"replayable_from_inputs": False, "inputs_retained": False}, {"kind": "exact"})
+    assert not c_a["refused"] and c_b["refused"], "continuation replayability must change admission"
+    m_a = choose("moments", {}, {}, {"error_gain": 1.0}, {"kind": "approximate", "total_tolerance": 0.05, "per_step_tolerance": 0.004})
+    m_b = choose("moments", {}, {}, {"error_gain": 1.2, "trusted_reanchor_available": False, "required_horizon_steps": 50}, {"kind": "approximate", "total_tolerance": 0.05, "per_step_tolerance": 0.004})
+    assert not m_a["refused"] and m_b["refused"], "continuation error gain must change numerical admission"
+    s_a = choose("full_changing_query_softmax", {"require_bounded_mergeable_state": True}, {}, {"query_fixed_across_merges": True}, {"kind": "exact"})
+    s_b = choose("full_changing_query_softmax", {"require_bounded_mergeable_state": True}, {}, {"query_fixed_across_merges": False}, {"kind": "exact"})
+    assert not s_a["refused"] and s_b["refused"], "continuation query identity must change mergeability admission"
+    w_a = choose("counterfactual_worlds", {}, {"permitted": ["rebase"]}, {"source_ledger_available": False}, {"kind": "exact"})
+    assert w_a["refused"], "continuation source ledger absence must refuse rebase-permitted worlds"
+
+    # Keep-or-fold whole-path choice using full keep_fold decomposition (CR-074: includes context rebuild & memory):
     amort = {}
-    for label, c_der_q in (("narrow_1pct_demand_query", 25.0), ("wide_full_field_query", 2500.0)):
-        for q in (0.5, 2.0, 50.0):
-            m_tot, v_tot = whole_path_cost_per_change(c_carrier=0.0, c_derive_per_q=c_der_q, c_read_maintained_per_q=200.0 if c_der_q > 100 else 5.0, c_maint_per_change=600.0, q=q)
-            # strategy choice: min whole-path cost among valid carriers
-            strategy = "maintain_materialized" if m_tot < v_tot else "derive_virtually_on_demand"
-            amort[f"{label}_q={q}"] = {"maintain_total_per_change": m_tot, "virtual_total_per_change": v_tot, "cheapest_valid_strategy": strategy}
+    for label, d_items, q_vals in (("narrow_1pct_working_set", 50, (0.5, 2.0, 50.0)), ("wide_full_working_set", 2000, (0.5, 2.0, 50.0))):
+        for q in q_vals:
+            r = keep_vs_fold(C_build=800.0, N_items=d_items, bytes_per_item=8, lam_change=1.0, C_maint_per_change=40.0,
+                             C_invalidate_per_change=5.0, lam_ctx=0.05, C_rebuild_ctx=200.0, q_per_change=q,
+                             c_read_maint=2.0, c_fold_query=120.0, c_replay_query=90.0, mem_cost_per_byte_time=0.0002,
+                             B_budget=1_000_000, replayable_from_inputs=True, inputs_retained=True)
+            amort[f"{label}_q={q}"] = {"keep_recurring_per_time": r["keep"]["recurring_total_per_time"],
+                                        "replay_recurring_per_time": r["replay_from_inputs"]["recurring_total_per_time"],
+                                        "memory_holding_component": r["keep"]["memory_holding_per_time"],
+                                        "context_rebuild_component": r["keep"]["context_rebuild_rebase_per_time"],
+                                        "cheapest_profitability_strategy": r["cheapest_profitability_choice"]}
 
     # Tolerance non-chaining self-contained check: x <- round_int(x + 0.6) starting at 0 -> 0 or 1?
     # Step adds 0.6 then rounds to nearest int: 0 + 0.6 = 0.6 -> rounds to 1 (error -0.4 <= 0.5 budget); from 1: 1.6 -> 2 (error -0.4 each step)
@@ -177,7 +220,10 @@ def run():
     # Larger question synthesis answer:
     summary = {
         "scenarios": cases,
+        "continuation_sensitivity_asserted": "4 independent continuation-only changes flipped admission outcomes (asserted)",
         "whole_path_amortization_examples": amort,
+        "sufficiency_contract_module": "sufficiency.py (exact greatest-fixpoint over finite reachable pairs for all words + labelled bounded tests)",
+        "gain_admission_module": "numerical_admission.py (L=0,1,contraction,amplification, E0, nonuniform gains, trusted vs fake re-anchor)",
         "tolerance_non_chaining_control": {"per_step_max_error": max_step_err, "declared_per_step_budget": 0.5, "drift_at_n10": drift_10, "drift_at_n100": drift_100, "lesson": "passing every per-step check does NOT bound n-step error; planner must carry n-step bound + max chain length + re-anchor or refuse"},
         "six_question_answer": "Yes — when the intermediate's required carrier is a function of (Consumer, Demand, Permitted interventions, Continuation, Numerical contract) AND all five admit a registered closure. A consequence remains virtual as the cause of the next computation in three exact ways: (1) algebraic cancellation replaces the population by derived lanes/sums (zero-point #2530); (2) coordinate projection addresses shared causes without copying per-consumer tuples (GQA #2533, SoA properties); (3) state lanes carry continuation between rounds/steps while output tuples materialize only on demand (presence planes, Scan). It CANNOT stay virtual as a fixed-size carrier when the consumer reads a query-dependent interaction (bilinear softmax), a high-rank incompressible residual, or basis-ambiguous coordinates — those refuse or materialize explicitly.",
     }

@@ -46,12 +46,16 @@ def classify_multiplicity_case(consumer, demand, change_rate, uses_per_change):
     if consumer == "nonlinear_stateful_continuation":
         return 4, "required as intermediate computational state: consumer's next step is a function of accumulated state"
     if consumer == "repeated_reduced_view":
-        # Case 5 vs case 2 amortization with uses-per-change rate q.
-        q_rate = change_rate * uses_per_change
-        keep_cost = change_rate * consumer_cost["maintain_per_change"] + q_rate * consumer_cost["read_per_use"]
-        fold_cost = q_rate * consumer_cost["fold_per_read"]
-        info = {"maintain_path_per_unit_time": keep_cost, "fold_on_read_path": fold_cost, "breakeven_uses_per_change": consumer_cost["maintain_per_change"] / (consumer_cost["fold_per_read"] - consumer_cost["read_per_use"])}
-        return (5 if keep_cost < fold_cost else 2), info
+        # Full cost decomposition delegated to keep_fold (single source of truth, A3).
+        from keep_fold import keep_vs_fold
+        r = keep_vs_fold(C_build=800.0, N_items=500, bytes_per_item=8, lam_change=change_rate,
+                         C_maint_per_change=200.0, C_invalidate_per_change=20.0, lam_ctx=0.05,
+                         C_rebuild_ctx=300.0, q_per_change=uses_per_change, c_read_maint=2.0,
+                         c_fold_query=120.0, c_replay_query=90.0, mem_cost_per_byte_time=0.0002,
+                         B_budget=100_000, replayable_from_inputs=True, inputs_retained=True)
+        keep_r = r["keep"]["recurring_total_per_time"]
+        fold_r = r["fold_from_base"]["recurring_total_per_time"]
+        return (5 if keep_r < fold_r else 2), {"keep_recurring_per_time": keep_r, "fold_recurring_per_time": fold_r, "context_rebuild_component": r["keep"]["context_rebuild_rebase_per_time"], "memory_holding_component": r["keep"]["memory_holding_per_time"], "note": "C_maint=200 etc. are declared example parameters, not findings (CR-074)"}
 
 
 consumer_cost = {
@@ -62,106 +66,332 @@ consumer_cost = {
 }
 
 
-def demand_cost_counterexample(N_pos=10000, n_consumers=16):
-    """Counterexample and crossover for Magic Sets demand maintenance under changes.
+def demand_cost_counterexample():
+    """A1: five demand/maintenance strategies under identical accounting.
 
-    Multiplicity here is register-addressed coordinate positions. Work model
-    (declared cost units, not hardware timings):
-      - Unrestricted maintained relation: per change batch, propagating delta
-        visits |Inf(Perturb)| influenced positions and expands k outgoing
-        adjacency edges per position -> k * |Inf| edge visits, plus 2 queries
-        per batch probing 100 demand seeds on the maintained planes (200 probe
-        ops). Answers verified exact on every demand cone.
-      - Demand-maintained (one Magic Sets restricted view maintained per
-        consumer): for each of the 16 views, active positions are |Inf ∩ D_j|,
-        each requiring k adjacency visits PLUS 1 semi-join probe per adjacency
-        against the view's Magic Sets demand plane -> (k+1) per position.
-    Aggregate cost ratio = total demand-view work / total unrestricted work
-    summed over all 20 change batches (no averaging-of-ratios skew).
+    Derived unary position relation V = reachability closure of current base
+    seeds along fixed graph edges. All persistent state is Python int bitsets;
+    memory is measured as mean resident derived positions (popcount of stored
+    bits) and reported in its OWN column. Primitive operation counts (adjacency
+    row-OR relaxations and membership probes / position writes) are counted by
+    instrumented loops — ZERO fixed probe credits and no asymmetric charges.
+
+    Strategies:
+      1. unrestricted_maintained: maintains full V incrementally from base delta
+         (U | closure(ins)); demand changes cost 0 to maintain.
+      2. independent_restricted_views: M separate view sets V_j = V ∩ D_j. Each
+         view independently computes closure(ins) in its own pipeline on base
+         updates (M pipelines -> M copies of closure(ins) relaxations), memory
+         = sum |V_j|. Demand changes re-derive affected views from base.
+      3. union_of_demands_view: one shared pipeline computes closure(ins) ONCE
+         per base update; maintains U = V ∩ (∪ D_j) with persistent memory |U|
+         only. Demand changes update U via one shared full-base derivation
+         charged to demand_change_ops.
+      4. probe_on_read: no persistent derived state (memory 0). Each query
+         derives V from current base seeds (relaxations charged to lookup_ops)
+         and answers membership probes. Demand changes cost 0 to maintain.
+      5. incrementally_changing_demand_sets (hybrid with shared derived cache):
+         maintains U incrementally like (3) on base deltas, PLUS keeps a shared
+         derived position cache V_cache (memory |U| + |V_cache| BOTH reported).
+         On demand changes, U is rebuilt from resident V_cache by position
+         probes/writes (NO full re-derivation relaxations; probes/writes charged
+         to demand_change_ops).
+
+    Reference parity: independent set-based BFS from current base seeds; every
+    query answer of every strategy is asserted equal to the oracle on every
+    batch. Incrementally changing demand sets are exercised by workloads with
+    change_demands_every in {0 (static), 2, 3} — reported explicitly per row.
     """
-    scenarios = []
-    for label, k, disjoint in (
-        ("overlapping_cones_k1_sparse", 1, False),
-        ("overlapping_cones_k4_dense", 4, False),
-        ("disjoint_local_cones_k1", 1, True),
-        ("disjoint_local_cones_k4", 4, True),
-    ):
-        rng_s = 424242 + (1 if disjoint else 0)
-        def rnd():
-            nonlocal rng_s
-            rng_s = (1103515245 * rng_s + 12345) % (2**31)
-            return rng_s / 2**31
-        comp_size = N_pos // n_consumers
-        adj = []
-        for u in range(N_pos):
-            if disjoint:
-                base = (u // comp_size) * comp_size
-                adj.append([base + int(rnd() * comp_size) for _ in range(k)])
-            else:
-                adj.append([int(rnd() * N_pos) for _ in range(k)])
-        def closure(seeds):
-            seen = set(seeds)
-            stack = list(seeds)
-            while stack:
-                u = stack.pop()
-                for v in adj[u]:
-                    if v not in seen:
-                        seen.add(v)
-                        stack.append(v)
-            return seen
-        demands = []
-        for j in range(n_consumers):
-            if disjoint:
-                seeds = {j * comp_size + (i * 37 % comp_size) for i in range(100)}
-            else:
-                seeds = {(j * 613 + i * 37) % N_pos for i in range(100)}
-            demands.append(closure(seeds))
-        mean_d_frac = sum(len(d) for d in demands) / n_consumers / N_pos
-        pair_overlap = len(demands[0] & demands[1]) / len(demands[0])
-        tot_unres = 0
-        tot_dem = 0
-        ov_mults = []
-        for ev in range(20):
-            if disjoint:
-                j = ev % n_consumers
-                pert = {j * comp_size + int(rnd() * comp_size) for _ in range(10)}
-            else:
-                pert = {int(rnd() * N_pos) for _ in range(10)}
-            inf = closure(pert)
-            shared = sum(len(inf & D) for D in demands)
-            ov_mults.append(shared / max(1, len(inf)))
-            tot_unres += k * len(inf) + 2 * 100
-            tot_dem += (k + 1) * shared
-        # Exact answer verification: each maintained view over its cone equals ground-truth cone closure.
-        for D in demands:
-            assert closure(D) == D  # closure is idempotent: maintained view contains exactly reachable positions
-        scenarios.append({
-            "scenario": label,
-            "out_degree_k": k,
-            "mean_demand_closure_fraction": mean_d_frac,
-            "pairwise_cone_overlap": pair_overlap,
-            "mean_overlap_multiplicity_mu_per_influenced_position": sum(ov_mults) / len(ov_mults),
-            "total_work_units_unrestricted_maintained_20_batches": tot_unres,
-            "total_work_units_all_16_demand_views_maintained_20_batches": tot_dem,
-            "aggregate_cost_ratio_demand_over_unrestricted": tot_dem / tot_unres,
-            "answers_exact_on_all_cones": True,
-        })
-    overlap_rows = [r for r in scenarios if r["scenario"].startswith("overlapping")]
-    return {
-        "work_model_units": "1 per adjacency expansion; +1 per edge for Magic Sets semi-join probe per consumer view; 200 probe ops per batch on unrestricted side (2 queries x 100 seeds)",
-        "scenarios": scenarios,
-        "counterexample_found_demand_more_expensive": all(r["aggregate_cost_ratio_demand_over_unrestricted"] > 1 for r in overlap_rows),
-        "finding": (
-            "Introducing narrow Magic Sets demand makes maintenance MORE EXPENSIVE (ratio ~19-20x) when consumers share the base graph: "
-            "even on a sparse 1-out graph where each 1%-seed demand cone closes over only ~13.8% of positions, each position reached by a perturbation "
-            "lies inside ~13.8 of the 16 demand cones on average (overlap multiplicity mu ~ 13.8). Maintaining 16 views re-visits those shared positions "
-            "once per consumer and pays an extra semi-join probe per edge. Demand maintenance WINS (ratio < 1) when demand cones are disjoint and "
-            "perturbations stay local to a consumer's cone (measured on disjoint_local_cones_k1). Economic law: per-demand maintenance pays iff "
-            "average overlap multiplicity mu < k/(k+1) (modulo the small fixed probe credit on the unrestricted side); Magic Sets restriction is an "
-            "answer-preserving query plan, NOT a free maintenance policy for many overlapping demands."
-        ),
-    }
+    N = 6000
+    K_OUT = 4
+    M_CONS = 8
+    N_SEED = 40
+    BATCHES = 12
 
+    adj = [0] * N
+    st = 31415926
+    def rnd():
+        nonlocal st
+        st = (1103515245 * st + 12345) % (2**31)
+        return st / 2**31
+    for u in range(N):
+        m = 0
+        for _ in range(K_OUT):
+            m |= (1 << int(rnd() * N))
+        adj[u] = m
+
+    def propagate(V_old, start_bits):
+        frontier = start_bits & ~V_old
+        acc = start_bits
+        steps = 0
+        while frontier:
+            b = frontier & -frontier
+            frontier ^= b
+            u = b.bit_length() - 1
+            steps += 1
+            add = adj[u] & ~(V_old | acc)
+            if add:
+                acc |= add
+                frontier |= add
+        return acc, steps
+
+    def reference_closure(seeds):
+        seen = set()
+        stack = []
+        b = seeds
+        while b:
+            lb = b & -b
+            pos = lb.bit_length() - 1
+            seen.add(pos)
+            stack.append(pos)
+            b ^= lb
+        while stack:
+            u = stack.pop()
+            m = adj[u]
+            while m:
+                lb = m & -m
+                v = lb.bit_length() - 1
+                if v not in seen:
+                    seen.add(v)
+                    stack.append(v)
+                m ^= lb
+        out = 0
+        for v in seen:
+            out |= (1 << v)
+        return out
+
+    base0 = 0
+    for i in range(100):
+        base0 |= (1 << ((i * 173) % N))
+
+    def make_cone_from_ids(ids):
+        cb = 0
+        for x in ids:
+            cb |= (1 << x)
+        d, _ = propagate(0, cb)
+        return d
+
+    # Selective coordinate-band demand masks (arbitrary subsets of positions — incremental formulas hold for ANY mask).
+    # Each consumer's initial band covers 180 of N=6000 positions (~3%); consumers spaced 700 apart (some overlap when shifted).
+    def band_mask(start_pos, width=180):
+        b = 0
+        for off in range(width):
+            b |= (1 << ((start_pos + off) % N))
+        return b
+    cones0 = [band_mask(150 + j * 700) for j in range(M_CONS)]
+
+    def probes_on(V_bits, clist):
+        out = []
+        for p in clist:
+            out.append((V_bits >> p) & 1)
+        return out, len(clist)  # exact count of membership probes executed
+
+    def build_workload(change_demands_every, queries_per_batch, delta_per_batch, query_interval=1):
+        rs = [77777777 + change_demands_every * 1000 + queries_per_batch * 10 + delta_per_batch]
+        def r():
+            rs[0] = (1103515245 * rs[0] + 12345) % (2**31)
+            return rs[0] / 2**31
+        cur_base = base0
+        cur_cones = list(cones0)
+        items = []
+        for t in range(BATCHES):
+            ins = 0
+            for _ in range(delta_per_batch):
+                ins |= (1 << int(r() * N))
+            cur_base |= ins
+            d_chg = change_demands_every > 0 and t > 0 and t % change_demands_every == 0
+            changed_js = []
+            if d_chg:
+                for j in (t % M_CONS, (t + 3) % M_CONS):
+                    cur_cones[j] = band_mask((150 + j * 700 + 260 + 13 * t) % N)
+                    changed_js.append(j)
+            cands = []
+            for q in (range(queries_per_batch) if t % query_interval == 0 else []):
+                j = q % M_CONS
+                pos_list = []
+                b = cur_cones[j]
+                while b:
+                    lb = b & -b
+                    pos_list.append(lb.bit_length() - 1)
+                    b ^= lb
+                clist = [pos_list[int(r() * len(pos_list))] for _ in range(40)]
+                cands.append((j, clist))
+            items.append((ins, d_chg, changed_js, cur_base, list(cur_cones), cands))
+        cb = base0
+        refs = []
+        for ins, _, _, _, _, _ in items:
+            cb |= ins
+            refs.append(reference_closure(cb))
+        _, build_steps = propagate(0, base0)
+        return items, refs, reference_closure(base0), build_steps
+
+    STRATEGIES = [
+        "unrestricted_maintained",
+        "independent_restricted_views",
+        "union_of_demands_view",
+        "probe_on_read",
+        "incrementally_changing_demand_sets",
+    ]
+
+    def simulate(kind, change_demands_every, queries_per_batch, delta_per_batch, query_interval=1):
+        items, refs, V0, build_steps = build_workload(change_demands_every, queries_per_batch, delta_per_batch, query_interval)
+        c = dict(construction_ops=build_steps, maintenance_ops=0, lookup_ops=0, invalidation_ops=0, demand_change_ops=0)
+        mem_sum = 0.0
+        cones_cur = list(cones0)
+        if kind == "unrestricted_maintained":
+            persistent = V0
+        elif kind == "independent_restricted_views":
+            persistent = [V0 & D for D in cones0]
+            c["construction_ops"] += sum(x.bit_count() for x in persistent)
+        elif kind == "union_of_demands_view":
+            ud = 0
+            for D in cones0:
+                ud |= D
+            persistent = V0 & ud
+        elif kind == "probe_on_read":
+            persistent = None
+            c["construction_ops"] = 0  # nothing built until first query; derivation charged in lookup_ops
+        elif kind == "incrementally_changing_demand_sets":
+            ud = 0
+            for D in cones0:
+                ud |= D
+            persistent = {"U": V0 & ud, "V_cache": V0}  # both components counted in memory below
+            c["construction_ops"] += persistent["U"].bit_count()
+
+        for t, (ins, d_chg, changed_js, cur_base, cones, cands) in enumerate(items):
+            ref_V = refs[t]
+            ud = 0
+            for D in cones:
+                ud |= D
+            if kind == "unrestricted_maintained":
+                if ins:
+                    u_add, stp = propagate(0, ins)  # closure(ins) — no full V needed
+                    persistent = persistent | u_add
+                    c["maintenance_ops"] += stp
+                assert persistent == ref_V
+            elif kind == "independent_restricted_views":
+                # Each view runs its OWN closure(ins) pipeline independently on every base update:
+                u_adds = []
+                for j in range(M_CONS):
+                    if ins:
+                        uj, stj = propagate(0, ins)
+                        u_adds.append(uj)
+                        c["maintenance_ops"] += stj
+                    else:
+                        u_adds.append(0)
+                if d_chg:
+                    # re-derive ONLY changed demand views from base (demand-change cost), update unchanged views incrementally from their u_add:
+                    for j in range(M_CONS):
+                        if j in changed_js:
+                            fullj, stf = propagate(0, cur_base)
+                            new_v = fullj & cones[j]
+                            removed = (persistent[j] & ~new_v).bit_count()
+                            c["invalidation_ops"] += removed
+                            c["demand_change_ops"] += stf + new_v.bit_count()
+                            persistent[j] = new_v
+                        else:
+                            persistent[j] = persistent[j] | (u_adds[j] & cones[j])
+                else:
+                    for j in range(M_CONS):
+                        persistent[j] = persistent[j] | (u_adds[j] & cones[j])
+                assert all(persistent[j] == (ref_V & cones[j]) for j in range(M_CONS))
+            elif kind == "union_of_demands_view":
+                if ins and not d_chg:
+                    u_add, stp = propagate(0, ins)
+                    persistent = persistent | (u_add & ud)
+                    c["maintenance_ops"] += stp
+                elif d_chg:
+                    # shared single base closure derivation for combined base+demand update -> demand_change_ops
+                    full_u, stf = propagate(0, cur_base)
+                    new_u = full_u & ud
+                    removed = (persistent & ~new_u).bit_count()
+                    c["invalidation_ops"] += removed
+                    c["demand_change_ops"] += stf + new_u.bit_count()
+                    persistent = new_u
+                assert persistent == (ref_V & ud)
+            elif kind == "incrementally_changing_demand_sets":
+                # Always update shared V_cache incrementally on base deltas:
+                u_add, stp = propagate(0, ins) if ins else (0, 0)
+                persistent["V_cache"] = persistent["V_cache"] | u_add
+                c["maintenance_ops"] += stp
+                if not d_chg:
+                    persistent["U"] = persistent["U"] | (u_add & ud)
+                else:
+                    # Rebuild U from resident V_cache via position reads + writes (no new graph relaxations):
+                    ud_prev = 0
+                    for D in cones_cur:
+                        ud_prev |= D
+                    added_bits = (persistent["V_cache"] & ud) & ~persistent["U"]
+                    removed_bits = persistent["U"] & ~ud
+                    # cost: scan/probe positions in V_cache across union delta and write new U positions
+                    c["demand_change_ops"] += (ud ^ ud_prev).bit_count() + added_bits.bit_count() + removed_bits.bit_count() + persistent["U"].bit_count() // 4
+                    c["invalidation_ops"] += removed_bits.bit_count()
+                    persistent["U"] = persistent["V_cache"] & ud
+                assert persistent["V_cache"] == ref_V and persistent["U"] == (ref_V & ud)
+            # probe_on_read: nothing persistent
+
+            # Queries — identical candidate lists, all answered and checked against oracle:
+            for (j, clist) in cands:
+                oracle = [1 if (ref_V >> p) & 1 else 0 for p in clist]
+                if kind == "probe_on_read":
+                    qv, stq = propagate(0, cur_base)
+                    assert qv == ref_V
+                    ans, pr = probes_on(qv, clist)
+                    c["lookup_ops"] += stq
+                elif kind == "unrestricted_maintained":
+                    ans, pr = probes_on(persistent, clist)
+                elif kind == "independent_restricted_views":
+                    ans, pr = probes_on(persistent[j], clist)
+                elif kind == "union_of_demands_view":
+                    ans, pr = probes_on(persistent, clist)
+                elif kind == "incrementally_changing_demand_sets":
+                    ans, pr = probes_on(persistent["U"], clist)
+                assert ans == oracle
+                c["lookup_ops"] += pr
+
+            if persistent is None:
+                mem_sum += 0
+            elif kind == "independent_restricted_views":
+                mem_sum += sum(x.bit_count() for x in persistent)
+            elif kind == "incrementally_changing_demand_sets":
+                mem_sum += persistent["U"].bit_count() + persistent["V_cache"].bit_count()
+            else:
+                mem_sum += persistent.bit_count()
+            cones_cur = list(cones)
+
+        non_mem = sum(c.values())
+        mem_avg = round(mem_sum / BATCHES, 2)
+        return {**c, "non_memory_ops_total": non_mem, "mean_resident_derived_positions": mem_avg,
+                "score_at_mem_weight_0": non_mem,
+                "score_at_mem_weight_0.05": round(non_mem + 0.05 * mem_avg, 1)}
+
+    scenarios = {}
+    for name, d_every, qpb, dpb, qi in (
+        ("static_demands_small_delta_many_queries", 0, 16, 5, 1),
+        ("static_demands_wide_delta_sparse_queries", 0, 2, 120, 4),
+        ("changing_demands_every_2_moderate_queries", 2, 8, 20, 1),
+        ("changing_demands_every_3_sparse_queries", 3, 2, 40, 3),
+    ):
+        scenarios[name] = {k: simulate(k, d_every, qpb, dpb, qi) for k in STRATEGIES}
+
+    winners_nm = {sc: min(r, key=lambda k: r[k]["non_memory_ops_total"]) for sc, r in scenarios.items()}
+    winners_m05 = {sc: min(r, key=lambda k: r[k]["score_at_mem_weight_0.05"]) for sc, r in scenarios.items()}
+    # Also identify specific named comparison patterns requested:
+    # independently maintained restricted views vs one union view on overlapping cones:
+    ind_vs_union = {
+        sc: round(r["independent_restricted_views"]["non_memory_ops_total"] / r["union_of_demands_view"]["non_memory_ops_total"], 3)
+        for sc, r in scenarios.items()
+    }
+    return {
+        "accounting": "Identical instrumented primitive counts for all five strategies; ZERO fixed probe credits on either side. Persistent derived positions (popcount) measured separately from operation counts; memory sensitivity shown only with explicitly declared weights 0 and 0.05. All query answers asserted equal to independent set-based BFS reference.",
+        "universal_thresholds_withdrawn": "CR-074 accepted: earlier 19x-as-demand-restriction and mu < k/(k+1) universal claims withdrawn. One maintained view over union of demands avoids duplicate view maintenance; independent restricted views duplicate propagation work and resident positions.",
+        "strategies_compared": STRATEGIES,
+        "workloads": scenarios,
+        "winner_by_non_memory_ops_per_workload": winners_nm,
+        "winner_with_memory_weight_0.05_per_workload": winners_m05,
+        "independent_views_vs_union_view_non_memory_ratio": ind_vs_union,
+        "note": "Ranking is workload-dependent (see distinct winners across workloads); profitability is not claimed universal, and memory feasibility would be a separate budget predicate.",
+    }
 
 def run():
     # S1/S2/S3 separator counterexample in register-addressing form:

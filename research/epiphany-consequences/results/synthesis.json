@@ -41,13 +41,18 @@
     "moments_rebased_chain_budget": {
       "carrier": "origin-rebased mergeable power sums (T0, T1, T2) about declared origin A",
       "elimination_class": "sufficient-statistic reuse",
-      "strategy": "merge by origin-shift law (d = A_local - A_new); normalize on read; re-anchor from reconstructed state at chain limit",
+      "strategy": "merge by origin-shift law (d = A_local - A_new); normalize on read; re-anchor from trusted reference at chain limit",
       "guards": [
         "origin A in context key (row-only guards fail on zero-row rebase)",
         "refuse BF16 uncentered S2 near large mean (measured 25.42 vs 0.01 variance)"
       ],
-      "reanchor_or_refusal": "max chain length 12 under linear worst-case n*eps_step bound (0.05/0.004); rebase from reconstructed state (closed-loop codec rule), never free-running",
-      "refused": false
+      "reanchor_or_refusal": "EXACT gain-aware max chain 12 for L=1.0, eps_step=0.004, E0=0.0, budget=0.05 via E(n) <= L^n*E0 + eps*(L^n-1)/(L-1); re-anchor ONLY from independent trusted reference (re-encoding degraded state refused)",
+      "refused": false,
+      "continuation_used": {
+        "error_gain": 1.0,
+        "anchor_error": 0.0,
+        "trusted_reanchor_available": true
+      }
     },
     "relu_ungrouped_REFUSED": {
       "carrier": "refuse",
@@ -124,38 +129,53 @@
       "refused": true
     }
   },
+  "continuation_sensitivity_asserted": "4 independent continuation-only changes flipped admission outcomes (asserted)",
   "whole_path_amortization_examples": {
-    "narrow_1pct_demand_query_q=0.5": {
-      "maintain_total_per_change": 602.5,
-      "virtual_total_per_change": 12.5,
-      "cheapest_valid_strategy": "derive_virtually_on_demand"
+    "narrow_1pct_working_set_q=0.5": {
+      "keep_recurring_per_time": 56.08,
+      "replay_recurring_per_time": 45.0,
+      "memory_holding_component": 0.08,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "replay_from_inputs"
     },
-    "narrow_1pct_demand_query_q=2.0": {
-      "maintain_total_per_change": 610.0,
-      "virtual_total_per_change": 50.0,
-      "cheapest_valid_strategy": "derive_virtually_on_demand"
+    "narrow_1pct_working_set_q=2.0": {
+      "keep_recurring_per_time": 59.08,
+      "replay_recurring_per_time": 180.0,
+      "memory_holding_component": 0.08,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "keep_cross_query"
     },
-    "narrow_1pct_demand_query_q=50.0": {
-      "maintain_total_per_change": 850.0,
-      "virtual_total_per_change": 1250.0,
-      "cheapest_valid_strategy": "maintain_materialized"
+    "narrow_1pct_working_set_q=50.0": {
+      "keep_recurring_per_time": 155.08,
+      "replay_recurring_per_time": 4500.0,
+      "memory_holding_component": 0.08,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "keep_cross_query"
     },
-    "wide_full_field_query_q=0.5": {
-      "maintain_total_per_change": 700.0,
-      "virtual_total_per_change": 1250.0,
-      "cheapest_valid_strategy": "maintain_materialized"
+    "wide_full_working_set_q=0.5": {
+      "keep_recurring_per_time": 59.2,
+      "replay_recurring_per_time": 45.0,
+      "memory_holding_component": 3.2,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "replay_from_inputs"
     },
-    "wide_full_field_query_q=2.0": {
-      "maintain_total_per_change": 1000.0,
-      "virtual_total_per_change": 5000.0,
-      "cheapest_valid_strategy": "maintain_materialized"
+    "wide_full_working_set_q=2.0": {
+      "keep_recurring_per_time": 62.2,
+      "replay_recurring_per_time": 180.0,
+      "memory_holding_component": 3.2,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "keep_cross_query"
     },
-    "wide_full_field_query_q=50.0": {
-      "maintain_total_per_change": 10600.0,
-      "virtual_total_per_change": 125000.0,
-      "cheapest_valid_strategy": "maintain_materialized"
+    "wide_full_working_set_q=50.0": {
+      "keep_recurring_per_time": 158.2,
+      "replay_recurring_per_time": 4500.0,
+      "memory_holding_component": 3.2,
+      "context_rebuild_component": 10.0,
+      "cheapest_profitability_strategy": "keep_cross_query"
     }
   },
+  "sufficiency_contract_module": "sufficiency.py (exact greatest-fixpoint over finite reachable pairs for all words + labelled bounded tests)",
+  "gain_admission_module": "numerical_admission.py (L=0,1,contraction,amplification, E0, nonuniform gains, trusted vs fake re-anchor)",
   "tolerance_non_chaining_control": {
     "per_step_max_error": 0.4,
     "declared_per_step_budget": 0.5,

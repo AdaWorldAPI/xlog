@@ -35,69 +35,282 @@
     "repeated_high_q": [
       5,
       {
-        "maintain_path_per_unit_time": 16.0,
-        "fold_on_read_path": 600.0,
-        "breakeven_uses_per_change": 5.084745762711864
+        "keep_recurring_per_time": 28.0,
+        "fold_recurring_per_time": 600.0,
+        "context_rebuild_component": 15.0,
+        "memory_holding_component": 0.8,
+        "note": "C_maint=200 etc. are declared example parameters, not findings (CR-074)"
       }
     ],
     "repeated_low_q": [
       2,
       {
-        "maintain_path_per_unit_time": 602.0,
-        "fold_on_read_path": 120.0,
-        "breakeven_uses_per_change": 5.084745762711864
+        "keep_recurring_per_time": 237.8,
+        "fold_recurring_per_time": 120.0,
+        "context_rebuild_component": 15.0,
+        "memory_holding_component": 0.8,
+        "note": "C_maint=200 etc. are declared example parameters, not findings (CR-074)"
       }
     ]
   },
   "demand_makes_maintenance_more_expensive": {
-    "work_model_units": "1 per adjacency expansion; +1 per edge for Magic Sets semi-join probe per consumer view; 200 probe ops per batch on unrestricted side (2 queries x 100 seeds)",
-    "scenarios": [
-      {
-        "scenario": "overlapping_cones_k1_sparse",
-        "out_degree_k": 1,
-        "mean_demand_closure_fraction": 0.137875,
-        "pairwise_cone_overlap": 0.5681502086230876,
-        "mean_overlap_multiplicity_mu_per_influenced_position": 13.825687924322612,
-        "total_work_units_unrestricted_maintained_20_batches": 13325,
-        "total_work_units_all_16_demand_views_maintained_20_batches": 257810,
-        "aggregate_cost_ratio_demand_over_unrestricted": 19.347842401500937,
-        "answers_exact_on_all_cones": true
-      },
-      {
-        "scenario": "overlapping_cones_k4_dense",
-        "out_degree_k": 4,
-        "mean_demand_closure_fraction": 0.979775,
-        "pairwise_cone_overlap": 0.9998979279371236,
-        "mean_overlap_multiplicity_mu_per_influenced_position": 15.999290615831237,
-        "total_work_units_unrestricted_maintained_20_batches": 787716,
-        "total_work_units_all_16_demand_views_maintained_20_batches": 15673625,
-        "aggregate_cost_ratio_demand_over_unrestricted": 19.8975582570368,
-        "answers_exact_on_all_cones": true
-      },
-      {
-        "scenario": "disjoint_local_cones_k1",
-        "out_degree_k": 1,
-        "mean_demand_closure_fraction": 0.02954375,
-        "pairwise_cone_overlap": 0.0,
-        "mean_overlap_multiplicity_mu_per_influenced_position": 0.8730849289550837,
-        "total_work_units_unrestricted_maintained_20_batches": 5976,
-        "total_work_units_all_16_demand_views_maintained_20_batches": 3460,
-        "aggregate_cost_ratio_demand_over_unrestricted": 0.5789825970548862,
-        "answers_exact_on_all_cones": true
-      },
-      {
-        "scenario": "disjoint_local_cones_k4",
-        "out_degree_k": 4,
-        "mean_demand_closure_fraction": 0.0615625,
-        "pairwise_cone_overlap": 0.0,
-        "mean_overlap_multiplicity_mu_per_influenced_position": 0.9997551676461723,
-        "total_work_units_unrestricted_maintained_20_batches": 53100,
-        "total_work_units_all_16_demand_views_maintained_20_batches": 61360,
-        "aggregate_cost_ratio_demand_over_unrestricted": 1.1555555555555554,
-        "answers_exact_on_all_cones": true
-      }
+    "accounting": "Identical instrumented primitive counts for all five strategies; ZERO fixed probe credits on either side. Persistent derived positions (popcount) measured separately from operation counts; memory sensitivity shown only with explicitly declared weights 0 and 0.05. All query answers asserted equal to independent set-based BFS reference.",
+    "universal_thresholds_withdrawn": "CR-074 accepted: earlier 19x-as-demand-restriction and mu < k/(k+1) universal claims withdrawn. One maintained view over union of demands avoids duplicate view maintenance; independent restricted views duplicate propagation work and resident positions.",
+    "strategies_compared": [
+      "unrestricted_maintained",
+      "independent_restricted_views",
+      "union_of_demands_view",
+      "probe_on_read",
+      "incrementally_changing_demand_sets"
     ],
-    "counterexample_found_demand_more_expensive": true,
-    "finding": "Introducing narrow Magic Sets demand makes maintenance MORE EXPENSIVE (ratio ~19-20x) when consumers share the base graph: even on a sparse 1-out graph where each 1%-seed demand cone closes over only ~13.8% of positions, each position reached by a perturbation lies inside ~13.8 of the 16 demand cones on average (overlap multiplicity mu ~ 13.8). Maintaining 16 views re-visits those shared positions once per consumer and pays an extra semi-join probe per edge. Demand maintenance WINS (ratio < 1) when demand cones are disjoint and perturbations stay local to a consumer's cone (measured on disjoint_local_cones_k1). Economic law: per-demand maintenance pays iff average overlap multiplicity mu < k/(k+1) (modulo the small fixed probe credit on the unrestricted side); Magic Sets restriction is an answer-preserving query plan, NOT a free maintenance policy for many overlapping demands."
+    "workloads": {
+      "static_demands_small_delta_many_queries": {
+        "unrestricted_maintained": {
+          "construction_ops": 5889,
+          "maintenance_ops": 70645,
+          "lookup_ops": 7680,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 84214,
+          "mean_resident_derived_positions": 5889.75,
+          "score_at_mem_weight_0": 84214,
+          "score_at_mem_weight_0.05": 84508.5
+        },
+        "independent_restricted_views": {
+          "construction_ops": 7303,
+          "maintenance_ops": 565160,
+          "lookup_ops": 7680,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 580143,
+          "mean_resident_derived_positions": 1414.75,
+          "score_at_mem_weight_0": 580143,
+          "score_at_mem_weight_0.05": 580213.7
+        },
+        "union_of_demands_view": {
+          "construction_ops": 5889,
+          "maintenance_ops": 70645,
+          "lookup_ops": 7680,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 84214,
+          "mean_resident_derived_positions": 1414.75,
+          "score_at_mem_weight_0": 84214,
+          "score_at_mem_weight_0.05": 84284.7
+        },
+        "probe_on_read": {
+          "construction_ops": 0,
+          "maintenance_ops": 0,
+          "lookup_ops": 1138512,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 1138512,
+          "mean_resident_derived_positions": 0.0,
+          "score_at_mem_weight_0": 1138512,
+          "score_at_mem_weight_0.05": 1138512.0
+        },
+        "incrementally_changing_demand_sets": {
+          "construction_ops": 7303,
+          "maintenance_ops": 70645,
+          "lookup_ops": 7680,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 85628,
+          "mean_resident_derived_positions": 7304.5,
+          "score_at_mem_weight_0": 85628,
+          "score_at_mem_weight_0.05": 85993.2
+        }
+      },
+      "static_demands_wide_delta_sparse_queries": {
+        "unrestricted_maintained": {
+          "construction_ops": 5889,
+          "maintenance_ops": 70672,
+          "lookup_ops": 240,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 76801,
+          "mean_resident_derived_positions": 5903.92,
+          "score_at_mem_weight_0": 76801,
+          "score_at_mem_weight_0.05": 77096.2
+        },
+        "independent_restricted_views": {
+          "construction_ops": 7303,
+          "maintenance_ops": 565376,
+          "lookup_ops": 240,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 572919,
+          "mean_resident_derived_positions": 1417.0,
+          "score_at_mem_weight_0": 572919,
+          "score_at_mem_weight_0.05": 572989.8
+        },
+        "union_of_demands_view": {
+          "construction_ops": 5889,
+          "maintenance_ops": 70672,
+          "lookup_ops": 240,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 76801,
+          "mean_resident_derived_positions": 1417.0,
+          "score_at_mem_weight_0": 76801,
+          "score_at_mem_weight_0.05": 76871.9
+        },
+        "probe_on_read": {
+          "construction_ops": 0,
+          "maintenance_ops": 0,
+          "lookup_ops": 35650,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 35650,
+          "mean_resident_derived_positions": 0.0,
+          "score_at_mem_weight_0": 35650,
+          "score_at_mem_weight_0.05": 35650.0
+        },
+        "incrementally_changing_demand_sets": {
+          "construction_ops": 7303,
+          "maintenance_ops": 70672,
+          "lookup_ops": 240,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 78215,
+          "mean_resident_derived_positions": 7320.92,
+          "score_at_mem_weight_0": 78215,
+          "score_at_mem_weight_0.05": 78581.0
+        }
+      },
+      "changing_demands_every_2_moderate_queries": {
+        "unrestricted_maintained": {
+          "construction_ops": 5889,
+          "maintenance_ops": 70651,
+          "lookup_ops": 3840,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 80380,
+          "mean_resident_derived_positions": 5892.17,
+          "score_at_mem_weight_0": 80380,
+          "score_at_mem_weight_0.05": 80674.6
+        },
+        "independent_restricted_views": {
+          "construction_ops": 7303,
+          "maintenance_ops": 565208,
+          "lookup_ops": 3840,
+          "invalidation_ops": 1618,
+          "demand_change_ops": 60693,
+          "non_memory_ops_total": 638662,
+          "mean_resident_derived_positions": 1414.33,
+          "score_at_mem_weight_0": 638662,
+          "score_at_mem_weight_0.05": 638732.7
+        },
+        "union_of_demands_view": {
+          "construction_ops": 5889,
+          "maintenance_ops": 41213,
+          "lookup_ops": 3840,
+          "invalidation_ops": 1618,
+          "demand_change_ops": 36534,
+          "non_memory_ops_total": 89094,
+          "mean_resident_derived_positions": 1414.33,
+          "score_at_mem_weight_0": 89094,
+          "score_at_mem_weight_0.05": 89164.7
+        },
+        "probe_on_read": {
+          "construction_ops": 0,
+          "maintenance_ops": 0,
+          "lookup_ops": 569488,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 569488,
+          "mean_resident_derived_positions": 0.0,
+          "score_at_mem_weight_0": 569488,
+          "score_at_mem_weight_0.05": 569488.0
+        },
+        "incrementally_changing_demand_sets": {
+          "construction_ops": 7303,
+          "maintenance_ops": 70651,
+          "lookup_ops": 3840,
+          "invalidation_ops": 1618,
+          "demand_change_ops": 8300,
+          "non_memory_ops_total": 91712,
+          "mean_resident_derived_positions": 7306.5,
+          "score_at_mem_weight_0": 91712,
+          "score_at_mem_weight_0.05": 92077.3
+        }
+      },
+      "changing_demands_every_3_sparse_queries": {
+        "unrestricted_maintained": {
+          "construction_ops": 5889,
+          "maintenance_ops": 70648,
+          "lookup_ops": 320,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 76857,
+          "mean_resident_derived_positions": 5891.08,
+          "score_at_mem_weight_0": 76857,
+          "score_at_mem_weight_0.05": 77151.6
+        },
+        "independent_restricted_views": {
+          "construction_ops": 7303,
+          "maintenance_ops": 565184,
+          "lookup_ops": 320,
+          "invalidation_ops": 781,
+          "demand_change_ops": 36416,
+          "non_memory_ops_total": 610004,
+          "mean_resident_derived_positions": 1419.58,
+          "score_at_mem_weight_0": 610004,
+          "score_at_mem_weight_0.05": 610075.0
+        },
+        "union_of_demands_view": {
+          "construction_ops": 5889,
+          "maintenance_ops": 52986,
+          "lookup_ops": 320,
+          "invalidation_ops": 781,
+          "demand_change_ops": 21938,
+          "non_memory_ops_total": 81914,
+          "mean_resident_derived_positions": 1419.58,
+          "score_at_mem_weight_0": 81914,
+          "score_at_mem_weight_0.05": 81985.0
+        },
+        "probe_on_read": {
+          "construction_ops": 0,
+          "maintenance_ops": 0,
+          "lookup_ops": 47446,
+          "invalidation_ops": 0,
+          "demand_change_ops": 0,
+          "non_memory_ops_total": 47446,
+          "mean_resident_derived_positions": 0.0,
+          "score_at_mem_weight_0": 47446,
+          "score_at_mem_weight_0.05": 47446.0
+        },
+        "incrementally_changing_demand_sets": {
+          "construction_ops": 7303,
+          "maintenance_ops": 70648,
+          "lookup_ops": 320,
+          "invalidation_ops": 781,
+          "demand_change_ops": 4228,
+          "non_memory_ops_total": 83280,
+          "mean_resident_derived_positions": 7310.67,
+          "score_at_mem_weight_0": 83280,
+          "score_at_mem_weight_0.05": 83645.5
+        }
+      }
+    },
+    "winner_by_non_memory_ops_per_workload": {
+      "static_demands_small_delta_many_queries": "unrestricted_maintained",
+      "static_demands_wide_delta_sparse_queries": "probe_on_read",
+      "changing_demands_every_2_moderate_queries": "unrestricted_maintained",
+      "changing_demands_every_3_sparse_queries": "probe_on_read"
+    },
+    "winner_with_memory_weight_0.05_per_workload": {
+      "static_demands_small_delta_many_queries": "union_of_demands_view",
+      "static_demands_wide_delta_sparse_queries": "probe_on_read",
+      "changing_demands_every_2_moderate_queries": "unrestricted_maintained",
+      "changing_demands_every_3_sparse_queries": "probe_on_read"
+    },
+    "independent_views_vs_union_view_non_memory_ratio": {
+      "static_demands_small_delta_many_queries": 6.889,
+      "static_demands_wide_delta_sparse_queries": 7.46,
+      "changing_demands_every_2_moderate_queries": 7.168,
+      "changing_demands_every_3_sparse_queries": 7.447
+    },
+    "note": "Ranking is workload-dependent (see distinct winners across workloads); profitability is not claimed universal, and memory feasibility would be a separate budget predicate."
   }
 }

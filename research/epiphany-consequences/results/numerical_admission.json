@@ -1,0 +1,84 @@
+{
+  "homogeneous_cases": {
+    "L0_decay_to_zero_gain": {
+      "L": 0.0,
+      "eps": 0.25,
+      "e0": 0.9,
+      "n": 10,
+      "envelope": 0.25
+    },
+    "L1_unit_gain": {
+      "L": 1.0,
+      "eps": 0.25,
+      "e0": 0.5,
+      "n": 10,
+      "envelope": 3.0
+    },
+    "contraction_L0.5": {
+      "L": 0.5,
+      "eps": 0.1,
+      "e0": 1.0,
+      "n": 10,
+      "envelope": 0.20078125000000002
+    },
+    "amplification_L1.1": {
+      "L": 1.1,
+      "eps": 0.4,
+      "e0": 0.0,
+      "n": 10,
+      "envelope": 6.374969840400004
+    }
+  },
+  "cr074_gain_counterexample": {
+    "naive_floor_steps": 5,
+    "naive_envelope_at_n5": 2.44204,
+    "exact_rational_envelope_at_n5_numerator_denominator": [
+      "61051",
+      "25000"
+    ],
+    "note_on_float_floor": "exact rational 2/0.4 floor = 5; binary float 2.0//0.4 evaluates to 4 due to rounding",
+    "budget": 2.0,
+    "exact_max_safe_steps_e0_0": 4,
+    "envelope_at_exact_n": 1.8564,
+    "e0_1.2_max_safe_steps": 1
+  },
+  "nonuniform_gain_order_witness": {
+    "same_eps_multiset_different_order": {
+      "trace_A_eps_after_gain2": 0.2,
+      "trace_B_eps_after_gain0.5": 0.8
+    },
+    "same_eps_constant_different_gain_order_e0_0.5": {
+      "gains_[2,0.25]_final_E": 0.3125,
+      "gains_[0.25,2]_final_E": 0.39999999999999997
+    },
+    "lesson": "E(t+1) <= L(t)E(t) + eps(t) must be evaluated in chronological order; only sorted/geometric shortcuts assume constant L"
+  },
+  "reanchor_witnesses": {
+    "no_reanchor": {
+      "max_abs_error_after_first_anchor": 0.7003037073073344,
+      "max_abs_error_overall": 0.7003037073073344,
+      "true_anchor_count": 0,
+      "fake_reencode_count": 0,
+      "final_abs_error": 0.7003037073073344
+    },
+    "fake_reencode_degraded_state": {
+      "max_abs_error_after_first_anchor": 0.7003037073073344,
+      "max_abs_error_overall": 0.7003037073073344,
+      "true_anchor_count": 0,
+      "fake_reencode_count": 10,
+      "final_abs_error": 0.7003037073073344,
+      "error_trajectory_identical_to_no_reanchor": true
+    },
+    "true_trusted_reference_reanchor": {
+      "max_abs_error_after_first_anchor": 0.09122958212707921,
+      "max_abs_error_overall": 0.09122958212707921,
+      "true_anchor_count": 10,
+      "fake_reencode_count": 0,
+      "final_abs_error": 0.0,
+      "final_error_zero_after_trusted_anchor": true
+    },
+    "analytical_anchor_spacing_eps_total_0.6": 9,
+    "analytical_plus_one_exceeds_budget_verified": true,
+    "conclusion": "re-encoding a degraded state at finer precision only reduces quantization grain; accumulated dynamical drift survives. Only restoring an independent trusted reference resets error toward the reference noise floor."
+  }
+}

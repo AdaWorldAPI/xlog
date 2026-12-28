@@ -71,7 +71,8 @@ def run():
         "soa_virtual_fixed_512B_records_bytes": virt_total_bytes_fixed_soa,
         "soa_virtual_packed_k_properties_bytes": virt_total_bytes_packed,
         "independent_field_virtual_storage_bytes": indep_virt_bytes,
-        "lesson": "fixed 512B SoA block per owner amortizes over N_relationships (M_owners << N): 200*512=102,400B fixed block + tiny residual beats 160,000B materialized values in the factorizable case; when residual is independent, residual bytes alone exceed materialized field and derivation cost is pure overhead. Storing packed k properties once per owner (4.8KB) is the true causal-core size; 512B rows are only economical if each owner justifies a full cache line or packs more resident SoA data.",
+        "marginal_byte_only_fanout_thresholds": {"fixed_512B_row_over_8B_value": 64, "packed_24B_3x_f64_over_8B_value": 3, "scope": "before residual bytes and ignoring metadata; charge only marginal bytes a consumer actually causes to be resident (CR-074)"},
+        "lesson": "fixed 512B SoA rows amortize only above marginal byte fan-out N/M > 64 vs 8B values (at 24 packed B the marginal ratio is N/M > 3). This is a marginal-byte threshold before residual bytes, NOT a universal SoA rule. Storing packed k properties once per owner (4.8KB) is the causal-core size; residual bytes are charged separately. Sufficiency itself is governed by intervention distinguishability (sufficiency.py), never R² alone (CR-074).",
     }
 
     # --- Cost crossover with uses-per-change q and change rate lambda ---

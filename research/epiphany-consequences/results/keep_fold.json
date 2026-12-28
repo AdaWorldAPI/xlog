@@ -1,0 +1,146 @@
+{
+  "retained_inputs_crossover": {
+    "q1": {
+      "keep": {
+        "construction_one_time": 5000.0,
+        "maintenance_per_time": 50.0,
+        "invalidation_per_time": 10.0,
+        "context_rebuild_rebase_per_time": 80.0,
+        "lookup_read_per_time": 2.0,
+        "marginal_resident_bytes": 8000,
+        "memory_holding_per_time": 4.0,
+        "recurring_total_per_time": 146.0,
+        "feasible_under_memory_budget": true
+      },
+      "replay_from_inputs": {
+        "maintenance_per_time": 0.0,
+        "invalidation_per_time": 0.0,
+        "context_rebuild_rebase_per_time": 0.0,
+        "lookup_compute_per_time": 60.0,
+        "marginal_resident_bytes": 0,
+        "memory_holding_per_time": 0.0,
+        "recurring_total_per_time": 60.0,
+        "available": true
+      },
+      "fold_from_base": {
+        "maintenance_per_time": 0.0,
+        "invalidation_per_time": 0.0,
+        "context_rebuild_rebase_per_time": 0.0,
+        "lookup_compute_per_time": 400.0,
+        "marginal_resident_bytes": 0,
+        "memory_holding_per_time": 0.0,
+        "recurring_total_per_time": 400.0
+      },
+      "cross_query_retention": {
+        "classification": "optional_economic_choice",
+        "reason": "retained inputs allow replay -> cross-query retention is optional and compared by cost"
+      },
+      "cheapest_profitability_choice": "replay_from_inputs",
+      "q_star_keep_vs_best_recompute": 2.4827586206896552,
+      "note": "construction is a one-time cost (amortizes over horizon H: add C_build/H per unit time); profitability failure is NOT semantic insufficiency, and budget infeasibility is NOT profitability failure"
+    },
+    "q50": {
+      "keep": {
+        "construction_one_time": 5000.0,
+        "maintenance_per_time": 50.0,
+        "invalidation_per_time": 10.0,
+        "context_rebuild_rebase_per_time": 80.0,
+        "lookup_read_per_time": 100.0,
+        "marginal_resident_bytes": 8000,
+        "memory_holding_per_time": 4.0,
+        "recurring_total_per_time": 244.0,
+        "feasible_under_memory_budget": true
+      },
+      "replay_from_inputs": {
+        "maintenance_per_time": 0.0,
+        "invalidation_per_time": 0.0,
+        "context_rebuild_rebase_per_time": 0.0,
+        "lookup_compute_per_time": 3000.0,
+        "marginal_resident_bytes": 0,
+        "memory_holding_per_time": 0.0,
+        "recurring_total_per_time": 3000.0,
+        "available": true
+      },
+      "fold_from_base": {
+        "maintenance_per_time": 0.0,
+        "invalidation_per_time": 0.0,
+        "context_rebuild_rebase_per_time": 0.0,
+        "lookup_compute_per_time": 20000.0,
+        "marginal_resident_bytes": 0,
+        "memory_holding_per_time": 0.0,
+        "recurring_total_per_time": 20000.0
+      },
+      "cross_query_retention": {
+        "classification": "optional_economic_choice",
+        "reason": "retained inputs allow replay -> cross-query retention is optional and compared by cost"
+      },
+      "cheapest_profitability_choice": "keep_cross_query",
+      "q_star_keep_vs_best_recompute": 2.4827586206896552,
+      "note": "construction is a one-time cost (amortizes over horizon H: add C_build/H per unit time); profitability failure is NOT semantic insufficiency, and budget infeasibility is NOT profitability failure"
+    }
+  },
+  "discarded_inputs_mandatory_state": {
+    "keep": {
+      "construction_one_time": 5000.0,
+      "maintenance_per_time": 50.0,
+      "invalidation_per_time": 10.0,
+      "context_rebuild_rebase_per_time": 80.0,
+      "lookup_read_per_time": 0.4,
+      "marginal_resident_bytes": 8000,
+      "memory_holding_per_time": 4.0,
+      "recurring_total_per_time": 144.4,
+      "feasible_under_memory_budget": true
+    },
+    "replay_from_inputs": {
+      "maintenance_per_time": 0.0,
+      "invalidation_per_time": 0.0,
+      "context_rebuild_rebase_per_time": 0.0,
+      "lookup_compute_per_time": 80.0,
+      "marginal_resident_bytes": 0,
+      "memory_holding_per_time": 0.0,
+      "recurring_total_per_time": 80.0,
+      "available": false
+    },
+    "fold_from_base": {
+      "maintenance_per_time": 0.0,
+      "invalidation_per_time": 0.0,
+      "context_rebuild_rebase_per_time": 0.0,
+      "lookup_compute_per_time": 80.0,
+      "marginal_resident_bytes": 0,
+      "memory_holding_per_time": 0.0,
+      "recurring_total_per_time": 80.0
+    },
+    "cross_query_retention": {
+      "classification": "mandatory_for_stream_consumer",
+      "reason": "inputs discarded and state not replayable -> must carry state across evaluations or discard input stream"
+    },
+    "cheapest_profitability_choice": "fold_from_base_or_replay",
+    "q_star_keep_vs_best_recompute": 0.36180904522613067,
+    "note": "construction is a one-time cost (amortizes over horizon H: add C_build/H per unit time); profitability failure is NOT semantic insufficiency, and budget infeasibility is NOT profitability failure"
+  },
+  "memory_budget_vs_profitability": {
+    "B_res": 8000,
+    "B_budget": 1000,
+    "keep_cheaper_on_recurring_cost": true,
+    "keep_feasible_under_budget": false,
+    "lesson": "economic profitability and physical memory feasibility are independent predicates"
+  },
+  "context_rebuild_dominance": {
+    "keep_recurring": 4104.0,
+    "replay_recurring": 1200.0,
+    "keep_ctx_rebuild_component": 4000.0,
+    "cheapest": "replay_from_inputs"
+  },
+  "checkpoint_spacing_witness": {
+    "optimal_spacing": 4,
+    "best_row": {
+      "s": 4,
+      "checkpoint_states": 16,
+      "resident_bytes": 1024.0,
+      "memory_cost": 2.048,
+      "replay_work": 2.0,
+      "total": 4.048
+    },
+    "all_rows_count": 60
+  }
+}
