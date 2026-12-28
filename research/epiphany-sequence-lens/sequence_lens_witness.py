@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage F: state-only sequence_lens continuation vs authoritative LSTM reference.
+"""State-only sequence_lens continuation witness against LSTM reference semantics.
 
 Findings grounded in primary sources (pins recorded in output JSON):
 - lance-graph main f7ee3858 `crates/lance-graph-onnx/src/recurrent.rs`:
@@ -24,6 +24,8 @@ and measure skipped arithmetic (row steps and MAC-equivalents).
 from __future__ import annotations
 
 import json
+import time
+import tracemalloc
 from pathlib import Path
 import numpy as np
 
@@ -212,6 +214,24 @@ def run_state_only(X, W, R, Bias, P, h0, c0, direction, sequence_lens, alignment
     }
 
 
+def admit_sequence_lens_continuation(X, W, R, Bias, P, h0, c0, direction, sequence_lens,
+                                     demand=(True, True, True), slots=None):
+    """Strict admission entrypoint for supported LSTM semantics.
+
+    Admits only trivial `sequence_lens == T` (the Tract no-op case). Unsupported
+    non-trivial lengths raise a typed `Refusal` instead of silently choosing an
+    unverified padding or reverse-alignment convention. Exploratory convention
+    comparisons must call `run_state_only` explicitly and never serve as admission.
+    """
+    S, Bs = int(X.shape[0]), int(X.shape[1])
+    lens = validate_sequence_lens(sequence_lens, S, Bs)
+    if any(v != S for v in lens):
+        raise Refusal("NonTrivialSequenceLensUnsupported",
+                      f"sequence_lens {lens} != seq_length {S}: no authoritative ONNX reference semantics admitted")
+    return run_state_only(X, W, R, Bias, P, h0, c0, direction, sequence_lens,
+                          demand=demand, slots=slots)
+
+
 def bitwise_same(a, b):
     if a is None or b is None:
         return a is None and b is None
@@ -233,7 +253,7 @@ def main():
     B2 = rng.normal(scale=0.1, size=(2, 8 * H)).astype(np.float32)
     def pr(direction):
         return (W2, R2, B2) if direction == "bidirectional" else (W, R, Bmat)
-    upstream_verified = False
+    upstream_executed = False
     upstream_bitwise_ignores = None
     p = Path("/tmp/op_lstm.py")
     if p.exists():
@@ -264,9 +284,15 @@ def main():
             yy[t, 0] = h_emb
         # Compare with run_up(None)[0]: per-row max abs difference (numpy 2D dot vs 1D dot kernels)
         max_abs_embedded_vs_upstream = float(np.max(np.abs(yy - y1)))
-        upstream_verified = True
+        UPSTREAM_TOLERANCE = 1e-5
+        assert max_abs_embedded_vs_upstream <= UPSTREAM_TOLERANCE, (
+            f"embedded step diverges from upstream ONNX LSTM: {max_abs_embedded_vs_upstream} > {UPSTREAM_TOLERANCE}"
+        )
+        upstream_executed = True
+        upstream_tolerance = UPSTREAM_TOLERANCE
     else:
         max_abs_embedded_vs_upstream = None
+        upstream_tolerance = 1e-5
 
     results["citation_pins"] = {
         "lance_graph_main": "f7ee3858deaaebf5d3469ed88ac62f830d009974",
@@ -276,9 +302,11 @@ def main():
         "onnx_op_lstm_py": "onnx/reference/ops/op_lstm.py main (retrieved 2026-12-28): _run parameter sequence_lens=None # noqa: ARG002 unused",
         "lance_graph_scan_pr_2541": "merged at f7ee3858 (scan.rs, scan_continuation_witness.rs): state-only continuation cannot answer late unrequested past rows without replay from t=0",
     }
-    results["upstream_onnx_common_lstm_executed"] = upstream_verified
+    results["upstream_onnx_common_lstm_executed"] = upstream_executed
     results["upstream_onnx_ignores_sequence_lens_bitwise"] = upstream_bitwise_ignores
     results["embedded_step_max_abs_diff_vs_upstream_full_T"] = max_abs_embedded_vs_upstream
+    results["upstream_comparison_tolerance"] = upstream_tolerance
+    results["upstream_comparison_within_tolerance"] = (max_abs_embedded_vs_upstream is not None and max_abs_embedded_vs_upstream <= upstream_tolerance)
 
     # 2. Trivial sequence_lens == T: state-only equals full reference bitwise across all directions and demands.
     trivial = []
@@ -332,6 +360,7 @@ def main():
                             "row_steps_total": m["row_steps_total"], "row_steps_computed": m["row_steps_computed"],
                             "row_steps_skipped": m["row_steps_skipped"], "skipped_row_fraction": m["skipped_row_fraction"]})
     results["non_trivial_lengths_t_lt_L_cases"] = conv_checks
+    results["non_trivial_convention_scope"] = "EXPLORATORY convention comparison via run_state_only only; strict admission admit_sequence_lens_continuation refuses non-trivial lengths"
 
     # Check all close (or bitwise) to window reference:
     results["non_trivial_window_reference_all_active_Y_and_final_bitwise_exact"] = all(
@@ -391,14 +420,63 @@ def main():
             refusals.append({"input_repr": repr(bad), "typed_refusal_code": e.code})
     results["invalid_sequence_lens_typed_refusals"] = refusals
 
-    # 8. Memory scaling witness: retained trajectory bytes for full vs state-only at T=60,600,6000 (nd=1,B=4,H=2,f32=4B).
+    # 8. Executed memory-boundary comparison with IDENTICAL demand on both runners at T=60,600,6000.
+    # Separate required returned output tensors from auxiliary non-returned peak storage.
     scaling = []
-    for T in (60, 600, 6000):
-        full_traj_bytes = T * 1 * Bs * H * 4
-        so_retained_bytes = 0
-        scaling.append({"T": T, "full_internal_trajectory_bytes": full_traj_bytes,
-                        "state_only_retained_internal_trajectory_bytes": so_retained_bytes})
+    Bs_small, H_small = 4, 2
+    base_x = rng.normal(size=(S, Bs_small, K)).astype(np.float32)
+    for demand_pair in ((True, True, True), (False, True, True)):
+        for T in (60, 600, 6000):
+            xt = np.tile(base_x, (T // S, 1, 1))
+            row = {"T": T, "demand": list(demand_pair), "executed": True,
+                   "boundary": "tracemalloc peak delta of one runner call minus nbytes of returned output tensors"}
+            measurements = {}
+            for label in ("full_reference", "state_only"):
+                tracemalloc.start()
+                tracemalloc.reset_peak()
+                cur0, _ = tracemalloc.get_traced_memory()
+                t0 = time.perf_counter()
+                if label == "full_reference":
+                    out_tuple = run_full(xt, W, R, Bmat, None, None, None, "forward", demand_pair)
+                    tensors = out_tuple[:3]
+                    extra_retained = 0
+                else:
+                    (y_t, yh_t, yc_t), mso = admit_sequence_lens_continuation(
+                        xt, W, R, Bmat, None, None, None, "forward", [T] * Bs_small, demand=demand_pair
+                    )
+                    tensors = (y_t, yh_t, yc_t)
+                    extra_retained = mso["retained_internal_trajectory_rows"]
+                ms = (time.perf_counter() - t0) * 1e3
+                _, peak1 = tracemalloc.get_traced_memory()
+                tracemalloc.stop()
+                ret_bytes = sum(a.nbytes for a in tensors if a is not None)
+                peak_delta = max(0, peak1 - cur0)
+                measurements[label] = {
+                    "peak_traced_bytes_delta": peak_delta,
+                    "returned_required_output_bytes": ret_bytes,
+                    "auxiliary_peak_bytes_above_returned_outputs": peak_delta - ret_bytes,
+                    "retained_internal_trajectory_rows": extra_retained,
+                    "wall_ms": round(ms, 3),
+                }
+            assert measurements["full_reference"]["returned_required_output_bytes"] == measurements["state_only"]["returned_required_output_bytes"]
+            assert measurements["state_only"]["retained_internal_trajectory_rows"] == 0
+            row["measurements"] = measurements
+            scaling.append(row)
     results["trajectory_retention_scaling"] = scaling
+
+    # 9. Strict admission refusal for unsupported non-trivial sequence lengths (while trivial admitted).
+    strict_refusals = []
+    for bad in ([0, 3, 6, 2], [5, 5, 5, 5], [0, 0, 0, 0]):
+        try:
+            admit_sequence_lens_continuation(X, W, R, Bmat, None, None, None, "forward", bad)
+            raise AssertionError(f"strict admission should refuse non-trivial {bad}")
+        except Refusal as e:
+            assert e.code == "NonTrivialSequenceLensUnsupported"
+            strict_refusals.append({"sequence_lens": bad, "typed_refusal_code": e.code})
+    admitted_out, _ = admit_sequence_lens_continuation(X, W, R, Bmat, None, None, None, "forward", [S] * Bs)
+    assert bitwise_same(admitted_out[0], run_full(X, W, R, Bmat, None, None, None, "forward")[0])
+    results["strict_non_trivial_sequence_lens_typed_refusals"] = strict_refusals
+    results["strict_trivial_sequence_lens_admitted_bitwise"] = True
     results["decision"] = {
         "admit_trivial_sequence_lens_equal_T": "YES (verified bitwise no-op across directions and all 4 output-demand combinations; matches Tract's admitted no-op condition)",
         "admit_non_trivial_sequence_lens_now": "REFUSE (typed refusal): upstream ONNX reference ignores sequence_lens, Tract expansion rejects non-trivial lengths, lance-graph recurrent API lacks parameter, and reverse alignment + padded-Y semantics diverge",

@@ -1,4 +1,4 @@
-# Stage F — state-only `sequence_lens` witness (ONNX LSTM)
+# State-only `sequence_lens` witness (ONNX LSTM)
 
 Run: `python3 sequence_lens_witness.py` (needs `numpy`; also cross-checks the live upstream ONNX `op_lstm.py` when present at `/tmp/op_lstm.py`). Writes `results/sequence_lens.json`.
 
@@ -13,6 +13,8 @@ Executable results:
 - Non-trivial conventions are genuinely ambiguous today: reverse `t_lt_L` vs `visit_prefix` changes `Y_h`; padded `Y` policy `zero` vs `carry` changes `Y` but not `Y_h`.
 - Omitted logical output slots represented by `OmittedSlot` sentinels (`__getitem__`/`__setitem__` raise) are never touched across 12 direction×demand cases; `RecurrentDemand` flag mapping by logical identity preserved.
 - Invalid lengths (`<0`, `>T`, float dtype, bool, wrong batch length, non-list) produce typed refusals (`SequenceLensNegative`, `SequenceLensOutOfRange`, `SequenceLensType`, `SequenceLensShape`).
-- Trajectory retention is flat at 0 rows for state-only vs `T×B×H` floats for full (`T=60,600,6000` table).
+- Strict admission boundary: `admit_sequence_lens_continuation` is the admission entrypoint. It admits trivial `sequence_lens == T` (verified bitwise) and raises typed `Refusal("NonTrivialSequenceLensUnsupported", ...)` for non-trivial lengths (`[0,3,6,2]`, `[5,5,5,5]`, `[0,0,0,0]` all asserted to refuse). Non-trivial convention comparisons use `run_state_only` directly and are labelled EXPLORATORY only.
+- Equivalent allocation boundaries (executed runs, `tracemalloc` peak minus returned tensor `nbytes`, identical `demand` on both runners): both runners allocate identical required output bytes (`1,984` / `19,264` / `192,064 B` for full `Y` demand; `64 B` for final-state demand). Auxiliary peak storage above returned outputs is flat in T for BOTH Python runners (~3.7–3.9 KB full reference vs ~4.3–4.8 KB state-only, the latter slightly larger due to last-active snapshot buffers). So this Python model demonstrates **no** auxiliary-memory saving over `run_full` — `run_full` materializes `Y` only as a required output; the trajectory-retention saving of lance-graph #2541 belongs to that session's own Rust harness (externally supplied), not this Python model.
+- Upstream comparison gate: `max_abs` between the embedded step model and live upstream `CommonLSTM` (`1.49e-8`) is checked with an explicit `assert <= 1e-5` tolerance before marking the upstream comparison verified.
 
 Decision: admit trivial `sequence_lens == T` (the Tract no-op case). Refuse non-trivial `sequence_lens` with typed refusal until an owner contract fixes reverse alignment, padded-`Y` policy and Tract/lance-graph API wiring.

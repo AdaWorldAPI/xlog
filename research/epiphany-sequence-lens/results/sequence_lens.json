@@ -11,6 +11,8 @@
   "upstream_onnx_common_lstm_executed": true,
   "upstream_onnx_ignores_sequence_lens_bitwise": true,
   "embedded_step_max_abs_diff_vs_upstream_full_T": 1.4901161193847656e-08,
+  "upstream_comparison_tolerance": 1e-05,
+  "upstream_comparison_within_tolerance": true,
   "trivial_sequence_lens_equals_T_bitwise_cases": [
     {
       "direction": "forward",
@@ -150,6 +152,7 @@
       "skipped_row_fraction": 0.541667
     }
   ],
+  "non_trivial_convention_scope": "EXPLORATORY convention comparison via run_state_only only; strict admission admit_sequence_lens_continuation refuses non-trivial lengths",
   "non_trivial_window_reference_all_active_Y_and_final_bitwise_exact": true,
   "reverse_alignment_changes_final_hidden": true,
   "padded_y_policy_changes_Y_but_not_Y_h": true,
@@ -293,20 +296,191 @@
   "trajectory_retention_scaling": [
     {
       "T": 60,
-      "full_internal_trajectory_bytes": 1920,
-      "state_only_retained_internal_trajectory_bytes": 0
+      "demand": [
+        true,
+        true,
+        true
+      ],
+      "executed": true,
+      "boundary": "tracemalloc peak delta of one runner call minus nbytes of returned output tensors",
+      "measurements": {
+        "full_reference": {
+          "peak_traced_bytes_delta": 5729,
+          "returned_required_output_bytes": 1984,
+          "auxiliary_peak_bytes_above_returned_outputs": 3745,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 25.694
+        },
+        "state_only": {
+          "peak_traced_bytes_delta": 6566,
+          "returned_required_output_bytes": 1984,
+          "auxiliary_peak_bytes_above_returned_outputs": 4582,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 29.353
+        }
+      }
     },
     {
       "T": 600,
-      "full_internal_trajectory_bytes": 19200,
-      "state_only_retained_internal_trajectory_bytes": 0
+      "demand": [
+        true,
+        true,
+        true
+      ],
+      "executed": true,
+      "boundary": "tracemalloc peak delta of one runner call minus nbytes of returned output tensors",
+      "measurements": {
+        "full_reference": {
+          "peak_traced_bytes_delta": 23169,
+          "returned_required_output_bytes": 19264,
+          "auxiliary_peak_bytes_above_returned_outputs": 3905,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 255.472
+        },
+        "state_only": {
+          "peak_traced_bytes_delta": 24054,
+          "returned_required_output_bytes": 19264,
+          "auxiliary_peak_bytes_above_returned_outputs": 4790,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 292.841
+        }
+      }
     },
     {
       "T": 6000,
-      "full_internal_trajectory_bytes": 192000,
-      "state_only_retained_internal_trajectory_bytes": 0
+      "demand": [
+        true,
+        true,
+        true
+      ],
+      "executed": true,
+      "boundary": "tracemalloc peak delta of one runner call minus nbytes of returned output tensors",
+      "measurements": {
+        "full_reference": {
+          "peak_traced_bytes_delta": 196020,
+          "returned_required_output_bytes": 192064,
+          "auxiliary_peak_bytes_above_returned_outputs": 3956,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 2542.407
+        },
+        "state_only": {
+          "peak_traced_bytes_delta": 196782,
+          "returned_required_output_bytes": 192064,
+          "auxiliary_peak_bytes_above_returned_outputs": 4718,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 2952.409
+        }
+      }
+    },
+    {
+      "T": 60,
+      "demand": [
+        false,
+        true,
+        true
+      ],
+      "executed": true,
+      "boundary": "tracemalloc peak delta of one runner call minus nbytes of returned output tensors",
+      "measurements": {
+        "full_reference": {
+          "peak_traced_bytes_delta": 3777,
+          "returned_required_output_bytes": 64,
+          "auxiliary_peak_bytes_above_returned_outputs": 3713,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 24.773
+        },
+        "state_only": {
+          "peak_traced_bytes_delta": 4398,
+          "returned_required_output_bytes": 64,
+          "auxiliary_peak_bytes_above_returned_outputs": 4334,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 27.572
+        }
+      }
+    },
+    {
+      "T": 600,
+      "demand": [
+        false,
+        true,
+        true
+      ],
+      "executed": true,
+      "boundary": "tracemalloc peak delta of one runner call minus nbytes of returned output tensors",
+      "measurements": {
+        "full_reference": {
+          "peak_traced_bytes_delta": 3873,
+          "returned_required_output_bytes": 64,
+          "auxiliary_peak_bytes_above_returned_outputs": 3809,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 250.473
+        },
+        "state_only": {
+          "peak_traced_bytes_delta": 4686,
+          "returned_required_output_bytes": 64,
+          "auxiliary_peak_bytes_above_returned_outputs": 4622,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 279.056
+        }
+      }
+    },
+    {
+      "T": 6000,
+      "demand": [
+        false,
+        true,
+        true
+      ],
+      "executed": true,
+      "boundary": "tracemalloc peak delta of one runner call minus nbytes of returned output tensors",
+      "measurements": {
+        "full_reference": {
+          "peak_traced_bytes_delta": 3873,
+          "returned_required_output_bytes": 64,
+          "auxiliary_peak_bytes_above_returned_outputs": 3809,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 2509.675
+        },
+        "state_only": {
+          "peak_traced_bytes_delta": 4686,
+          "returned_required_output_bytes": 64,
+          "auxiliary_peak_bytes_above_returned_outputs": 4622,
+          "retained_internal_trajectory_rows": 0,
+          "wall_ms": 2874.145
+        }
+      }
     }
   ],
+  "strict_non_trivial_sequence_lens_typed_refusals": [
+    {
+      "sequence_lens": [
+        0,
+        3,
+        6,
+        2
+      ],
+      "typed_refusal_code": "NonTrivialSequenceLensUnsupported"
+    },
+    {
+      "sequence_lens": [
+        5,
+        5,
+        5,
+        5
+      ],
+      "typed_refusal_code": "NonTrivialSequenceLensUnsupported"
+    },
+    {
+      "sequence_lens": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "typed_refusal_code": "NonTrivialSequenceLensUnsupported"
+    }
+  ],
+  "strict_trivial_sequence_lens_admitted_bitwise": true,
   "decision": {
     "admit_trivial_sequence_lens_equal_T": "YES (verified bitwise no-op across directions and all 4 output-demand combinations; matches Tract's admitted no-op condition)",
     "admit_non_trivial_sequence_lens_now": "REFUSE (typed refusal): upstream ONNX reference ignores sequence_lens, Tract expansion rejects non-trivial lengths, lance-graph recurrent API lacks parameter, and reverse alignment + padded-Y semantics diverge",
