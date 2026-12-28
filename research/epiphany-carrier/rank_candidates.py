@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
-"""Companion candidate-set ranking over XLOG's unmodified carrier admission pass.
+"""Companion candidate-set ranking over the unmodified carrier admission pass.
 
-Agreed ownership (XLOG canonical ACK comment `aa30de8a-aea5-4c59-9439-3afe385171fc`
-under `#!KIMI-XLOG-VIRTUAL-HOLOCUBE-03`, answering `342107a8`):
-  * This session owns `rank_candidates` as a separate companion module with its
-    own tests and JSON interface, in a PR off `main`.
-  * `carrier_pass.py`, `run_pass`, and the 3 pure gates are NEVER modified.
-    `run_pass(inp)` is called black-box per candidate.
-  * Precedence `sem -> phys -> econ` is untouched: a `SEMANTIC_REFUSAL` is never
-    ranked back in by low cost. A candidate wins only when BOTH `run_pass`'s
-    `admitted` is True AND the physical consumer contract checks here pass.
+Ownership and contract boundary (agreed with the XLOG observation session):
+  * This companion module ranks a candidate set by calling `carrier_pass.run_pass`
+    as a black box per candidate. Neither `carrier_pass.py`, `run_pass`, nor its
+    three pure admission gates are modified on disk.
+  * A candidate wins only when `run_pass` admits it AND the physical consumer
+    contract checks in this module pass. Admission precedence stays semantic,
+    then physical executability, then economic cost: a semantic refusal is never
+    overridden by lower cost.
 
-Physical paths use distinct carrier keys (clean 1:1 `physical_cap` flags) and keep
-grain / layout / participation_source in separate fields. To pass a new carrier
-key through the black-box `run_pass` (which indexes `carrier_pass.CARRIERS`), the
-key is inserted into `CARRIERS` only inside a lock-guarded `try/finally` scope and
-`CARRIERS` is restored exactly afterwards — zero persistent module mutation.
+Each physical path has its own carrier key and a 1:1 `physical_cap` capability
+flag. Layout, coordinate grain, and participation source are separate fields
+rather than overloaded into carrier names. Because `run_pass` reads the
+`carrier_pass.CARRIERS` table for `physical_cap` and byte costs, new path keys
+are inserted only inside a lock-guarded `try/finally` scope and `CARRIERS` is
+restored exactly on exit, including exception exits.
 
-Known upstream cosmetic limitation (reported, not patched here): `run_pass`'s
-`presence_semantics_note` defaults to "exact presence plane native" for any key
-other than codec9/fpu9. Consumers of THIS wrapper must read `presence_native` on
-the candidate entry and `companion_presence_note`, not that default string.
+Upstream display note (left unpatched to keep `carrier_pass.py` untouched):
+`run_pass` sets its `presence_semantics_note` field to a default presence-native
+string for any carrier key other than Codec9 or FPU9. Callers of this wrapper
+should read the candidate entry's `presence_native` flag and
+`companion_presence_note`, which reflect the validated physical path.
 """
 from __future__ import annotations
 
@@ -40,7 +41,6 @@ BASE_PINS = {
     "xlog_main": "9515c17f5c1c6e6a0b8de39df29ced7e0299257d",
     "lance_graph_main": "f7ee3858deaaebf5d3469ed88ac62f830d009974",
     "ndarray_locked": "a25a1744c6da2e43e3da5b521d8a5c2e56e5031c",
-    "observation_contract_comment": "aa30de8a-aea5-4c59-9439-3afe385171fc",
 }
 
 # mask-risc/src/sel.rs: `SEL_SUM_I32_MAX_POSITIONS = MASKED_SUM_I32_MAX_ROWS` = 2^32.
@@ -109,6 +109,18 @@ PARTICIPATION_BYTES_PER_CELL = {
     "gathered_rows": 4,
 }
 
+# Explicit supported coordinate grains per physical path. A count/sum only has
+# the requested meaning at a matching grain, so missing or mismatched grain
+# evidence refuses admission rather than silently defaulting.
+SUPPORTED_GRAINS = {
+    "ndarray.sel_fold_i32": ("participant_occurrence", "value_position_set"),
+    "ndarray.reduce_fn": ("participant_occurrence", "value_position_set"),
+    "ndarray.gather_rows_f32": ("participant_occurrence", "value_position_set"),
+    "mask_risc.count_set": ("value_position_set",),
+    "presence.popcount_1d": ("participant_occurrence", "value_position_set"),
+    "pair_plane.popcount_2d": ("pair_xy",),
+}
+
 _LOCK = threading.Lock()
 
 
@@ -150,7 +162,12 @@ def _companion_checks(inp, path_key):
         participation_source = "derived_mask"  # conservative non-zero charge on refusal
 
     layout = pc.get("layout", spec["default_layout"])
-    grain = pc.get("grain", "participant_occurrence")
+    grain = pc.get("grain")
+    if not isinstance(grain, str) or not grain:
+        refusals.append("GRAIN_EVIDENCE_MISSING")
+        grain = SUPPORTED_GRAINS[path_key][0]
+    elif grain not in SUPPORTED_GRAINS[path_key]:
+        refusals.append("GRAIN_INCOMPATIBLE_WITH_PHYSICAL_PATH")
     consumer_demand = pc.get("consumer_demand") or (
         "FoldBagOccurrences" if layout == "positions_bag" else "CountPresence"
     )
@@ -158,7 +175,7 @@ def _companion_checks(inp, path_key):
     needs_presence = bool(inp["demand"].get("needs_epistemic_presence", False))
     positions_have_repeats = bool(pc.get("positions_have_repeats", False))
 
-    # Grain/layout law (XLOG §1 and §4.1).
+    # Coordinate grain and buffer layout compatibility rules.
     bag_or_order_demand = consumer_demand in ("FoldBagOccurrences", "OrderedOccurrence")
     if bag_or_order_demand and layout != "positions_bag":
         code = ("GRAIN_SUBSTITUTION_BAG_FROM_DEDUP_MASK"
@@ -198,7 +215,7 @@ def _companion_checks(inp, path_key):
         execution_traffic["temporary_scratch_bytes"] = max(0, position_count) * max(1, row_width) * 4
         execution_traffic["scratch_reused_by_caller"] = bool(pc.get("scratch_reused_by_caller", False))
 
-    # presence_native honesty (XLOG §4.3): never on SumI32/CountGt, and CountSet
+    # Presence-native flag is true only for pure set/presence counting: never for SumI32/CountGt, and CountSet
     # only under true set semantics (no bag repeat folding).
     presence_native = bool(spec["presence_native"])
     if path_key == "mask_risc.count_set" and (positions_have_repeats or bag_or_order_demand):
@@ -231,7 +248,9 @@ def _companion_checks(inp, path_key):
             if epoch_mismatch_fields:
                 refusals.append("STALE_FRAME_EPOCH")
         expected_map_gen = epoch_check.get("map_generation")
-        if expected_map_gen is not None and expected_map_gen != inp.get("context_identity", {}).get("map_generation"):
+        if expected_map_gen is None:
+            refusals.append("MAP_GENERATION_EVIDENCE_MISSING")
+        elif expected_map_gen != inp.get("context_identity", {}).get("map_generation"):
             refusals.append("STALE_MAP_GENERATION_TOKEN")
 
     # Cost evidence: default model_estimate_not_measured_runtime. measured_runtime
@@ -405,10 +424,12 @@ def base_physical_candidate(path_key="presence.popcount_1d", **pc_overrides):
         "consumer_demand": ("CountPresence" if count_only else "FoldBagOccurrences"),
         "epoch_check": {"borrowed": dict(rev), "live": dict(rev), "map_generation": 17},
     }
-    if path_key == "presence.popcount_1d":
-        pc["grain"] = "participant_occurrence"
-    elif path_key == "pair_plane.popcount_2d":
+    if path_key == "pair_plane.popcount_2d":
         pc.update({"grain": "pair_xy", "words_per_row": 4, "n_rows_2d": 256})
+    elif path_key == "mask_risc.count_set":
+        pc["grain"] = "value_position_set"
+    else:
+        pc["grain"] = "participant_occurrence"
     pc.update(pc_overrides)
     inp["physical_consumer"] = pc
     inp["physical_capabilities"][PHYSICAL_PATHS[path_key]["physical_cap"]] = True
@@ -431,18 +452,6 @@ def build_default_scenarios():
     stale = base_physical_candidate("presence.popcount_1d")
     stale["physical_consumer"]["epoch_check"]["live"]["source"] += 1  # advance_codes bump
 
-    measured = base_physical_candidate("presence.popcount_1d")
-    measured["physical_consumer"]["cost_evidence"] = {
-        "kind": "measured_runtime",
-        "window_cost_measured": 0.0005,
-        "metadata": {
-            "cpu_tier": "AMD EPYC AVX-512 (no AMX)",
-            "occupancy": 1.0,
-            "n": 65536,
-            "batch_mode": "batch_1",
-            "pinned_commit": "463b01e26f624d4d6a70935cd52388ee6f0a2ad3",
-        },
-    }
     return {
         "physical_paths_ranked": [a, b, c],
         "semantic_refusal_never_rescued_by_cost": [
@@ -450,7 +459,6 @@ def build_default_scenarios():
             base_physical_candidate("presence.popcount_1d"),
         ],
         "advance_codes_stale_source_refused_while_positions_unchanged": [stale, b],
-        "measured_runtime_with_pinned_metadata": [measured, b],
     }
 
 

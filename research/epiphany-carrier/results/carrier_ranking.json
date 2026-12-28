@@ -2,7 +2,6 @@
   "base_pins": {
     "lance_graph_main": "f7ee3858deaaebf5d3469ed88ac62f830d009974",
     "ndarray_locked": "a25a1744c6da2e43e3da5b521d8a5c2e56e5031c",
-    "observation_contract_comment": "aa30de8a-aea5-4c59-9439-3afe385171fc",
     "xlog_main": "9515c17f5c1c6e6a0b8de39df29ced7e0299257d"
   },
   "carrier_pass_py_sha256": "f2d84fc0212c22d2d333b02a9e76c2b32a6ab9c59f6cf2fa90134812dd567bc1",
@@ -33,40 +32,6 @@
           "marginal_resident_bytes": 0,
           "presence_native": true,
           "ranking_cost": 3.56,
-          "run_pass_admitted": true,
-          "typed_refusal_reason": null
-        },
-        {
-          "admitted": true,
-          "carrier_key": "presence.popcount_1d",
-          "companion_refusals": [],
-          "cost_basis": "model",
-          "cost_kind": "model_estimate_not_measured_runtime",
-          "marginal_resident_bytes": 0,
-          "presence_native": true,
-          "ranking_cost": 3.56,
-          "run_pass_admitted": true,
-          "typed_refusal_reason": null
-        }
-      ],
-      "winner_carrier_key": "presence.popcount_1d"
-    },
-    "measured_runtime_with_pinned_metadata": {
-      "admitted_indices_in_rank_order": [
-        0,
-        1
-      ],
-      "mixed_cost_evidence": true,
-      "per_candidate": [
-        {
-          "admitted": true,
-          "carrier_key": "presence.popcount_1d",
-          "companion_refusals": [],
-          "cost_basis": "measured",
-          "cost_kind": "measured_runtime",
-          "marginal_resident_bytes": 0,
-          "presence_native": true,
-          "ranking_cost": 0.0005,
           "run_pass_admitted": true,
           "typed_refusal_reason": null
         },
