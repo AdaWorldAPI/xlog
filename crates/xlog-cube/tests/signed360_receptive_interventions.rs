@@ -1126,6 +1126,24 @@ fn expand_from_support(idx: usize, support: &[usize]) -> u16 {
     w
 }
 
+fn measured_host_and_profile() -> (String, &'static str) {
+    let profile = if cfg!(debug_assertions) {
+        "dev-debug"
+    } else {
+        "release"
+    };
+    let cpu = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|txt| {
+            txt.lines()
+                .find(|l| l.starts_with("model name"))
+                .and_then(|l| l.split_once(':'))
+                .map(|(_, v)| v.trim().to_owned())
+        })
+        .unwrap_or_else(|| std::env::consts::ARCH.to_string());
+    (cpu, profile)
+}
+
 #[test]
 fn magic_sets_derives_all_word_cause_cone_and_local_tables_exact() {
     // Relational structural dependency facts: head 100 depends through virtual gate
@@ -1387,9 +1405,13 @@ fn magic_sets_derives_all_word_cause_cone_and_local_tables_exact() {
     samples_direct_ns.sort_unstable();
     let lookup_ns = samples_lookup_ns[7].0;
     let direct_ns = samples_direct_ns[7].0;
-    let resident_bytes_tables = 32 * 2 * 8; // only 32 active entries per regime x 8 B each
+    let resident_bytes_tables =
+        std::mem::size_of_val(&tab_false) + std::mem::size_of_val(&tab_true);
+    let table_capacity_entries = tab_false.len() + tab_true.len();
+    let table_active_entries = 2 * (1usize << support.len());
+    let (cpu_tier, build_profile) = measured_host_and_profile();
     println!(
-        "REC_LOCAL {{\"evidence\":\"MEASURED\",\"support_k\":{},\"baseline_k\":{},\"table_entries_total\":64,\"marginal_resident_bytes_tables\":{resident_bytes_tables},\"table_build_heap_allocs\":{table_build_allocs},\"lookup_heap_allocs\":{lookup_allocs},\"structural_magic_evals_of_g\":0,\"falsifier_oracle_evals\":{oracle_evals},\"falsifier_flip_comparisons_with_early_exit\":{flip_comparisons},\"falsifier_scan_wall_ns_local\":{exhaustive_scan_ns},\"exact_checks\":131072,\"baseline2_mismatches_on_baseline\":{base2_mismatch_false},\"baseline4_mismatches_on_intervention\":{static_true_mismatches},\"dep_magic_rows\":{dep_magic_rows},\"dep_plain_rows\":{dep_plain_rows},\"local_lookup_ns_per_65536_queries_median15\":{lookup_ns},\"direct_expr_ns_per_65536_queries_median15\":{direct_ns},\"cpu_tier\":\"AMD EPYC sandbox 2 vCPU\",\"build_profile\":\"dev-debug\"}}",
+        "REC_LOCAL {{\"evidence\":\"MEASURED\",\"support_k\":{},\"baseline_k\":{},\"table_entries_total\":{table_capacity_entries},\"table_active_entries\":{table_active_entries},\"marginal_resident_bytes_tables\":{resident_bytes_tables},\"table_build_heap_allocs\":{table_build_allocs},\"lookup_heap_allocs\":{lookup_allocs},\"structural_magic_evals_of_g\":0,\"falsifier_oracle_evals\":{oracle_evals},\"falsifier_flip_comparisons_with_early_exit\":{flip_comparisons},\"falsifier_scan_wall_ns_local\":{exhaustive_scan_ns},\"exact_checks\":131072,\"baseline2_mismatches_on_baseline\":{base2_mismatch_false},\"baseline4_mismatches_on_intervention\":{static_true_mismatches},\"dep_magic_rows\":{dep_magic_rows},\"dep_plain_rows\":{dep_plain_rows},\"local_lookup_ns_per_65536_queries_median15\":{lookup_ns},\"direct_expr_ns_per_65536_queries_median15\":{direct_ns},\"cpu_tier\":\"{cpu_tier}\",\"build_profile\":\"{build_profile}\"}}",
         support.len(),
         baseline_flip_support.len()
     );
