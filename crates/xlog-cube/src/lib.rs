@@ -543,6 +543,9 @@ struct Store {
     /// Global-id rows converted from `resident` under the plane's own map
     /// issue just before a map append advanced the issue.
     resident_rows: Lane<Label, Vec<Vec<u32>>>,
+    /// Cube relation ids holding `resident_rows` after a map advance, reused
+    /// if a later consumer materializes that label into `current`.
+    resident_cube_ids: Lane<Label, u32>,
     /// One-column relations: stored sets, and the expressions of the heads
     /// routed so far. A one-column atom in a join body is a semijoin with
     /// its expression ([`Restrict`]).
@@ -713,12 +716,41 @@ impl Store {
         Ok(())
     }
 
+    /// Rewrite cached recipes' borrowed-operand atoms for `member` to its
+    /// registered cube relation id, once that relation exists in the cube.
+    fn rebind_member_recipes(&mut self, member: Label, cube_rel: u32) {
+        fn fix(rs: &mut [Recipe], member: Label, cube_rel: u32) {
+            for r in rs {
+                for a in r.atoms.iter_mut() {
+                    if continuation::member_of(a.rel) == Some(member) {
+                        a.rel = cube_rel;
+                    }
+                }
+            }
+        }
+        for lane in [&mut self.binary, &mut self.recipes] {
+            let keys: Vec<Label> = lane.iter().map(|(k, _)| k).collect();
+            for k in keys {
+                if let Some(Some(rs)) = lane.get_mut(k) {
+                    fix(rs, member, cube_rel);
+                }
+            }
+        }
+        let keys: Vec<Label> = self.deferred.iter().map(|(k, _)| k).collect();
+        for k in keys {
+            if let Some(rs) = self.deferred.get_mut(k) {
+                fix(rs, member, cube_rel);
+            }
+        }
+    }
+
     fn globals(&self) -> Result<&[u64], CubeRefusal> {
         let map = self.table.map(&self.table.seal(), TILE);
         Ok(map.map_err(CubeRefusal::Map)?.globals())
     }
 
     fn extend(&mut self, globals: &[u64]) -> Result<(), CubeRefusal> {
+        let mut saved_planes: Vec<(Label, Vec<Vec<u32>>)> = Vec::new();
         if self.resident.iter().next().is_some() {
             // Decode every borrowed plane under the issue it belongs to before
             // advancing, so no consumer can read an expired coordinate frame.
@@ -729,7 +761,7 @@ impl Store {
                 .globals()
                 .to_vec();
             for (l, ans) in self.resident.iter() {
-                self.resident_rows.put(l, decode_rows(&g, ans));
+                saved_planes.push((l, decode_rows(&g, ans)));
             }
             self.resident = Lane::default();
         }
@@ -739,7 +771,17 @@ impl Store {
         if self.universe.take().is_some() {
             self.add_universe()?;
         }
-        self.compare_again()
+        self.compare_again()?;
+        for (l, rows) in saved_planes {
+            // Add the global-id rows once in the new issue and point any
+            // cached recipes at that relation before the borrowed plane drops.
+            if let Some(id) = self.add(&refs(&rows))? {
+                self.resident_cube_ids.put(l, id);
+                self.rebind_member_recipes(l, id);
+            }
+            self.resident_rows.put(l, rows);
+        }
+        Ok(())
     }
 
     /// Make the comparison sets over the ids and values there are now.
@@ -1377,6 +1419,7 @@ impl CubeExecutor {
             deferred: Lane::default(),
             resident: Lane::default(),
             resident_rows: Lane::default(),
+            resident_cube_ids: Lane::default(),
             exprs: Lane::default(),
             arity: plan.rel_arities.iter().map(|(&rel, &k)| (rel, k)).collect(),
             truths: Lane::default(),
@@ -1705,7 +1748,14 @@ impl CubeExecutor {
                         // This consumer cannot substitute a presence plane and
                         // asked for a cube relation: decode once, register, and
                         // answer the external download too (`undecoded` cleared).
-                        store.keep(&mut current, l, &refs(&decoded))?;
+                        if let Some(id) = store.resident_cube_ids.take(l) {
+                            current.put(l, id);
+                        } else {
+                            store.keep(&mut current, l, &refs(&decoded))?;
+                        }
+                        if let Some(&id) = current.get(l) {
+                            store.rebind_member_recipes(l, id);
+                        }
                         produced.put(l, decoded);
                         undecoded.take(l);
                         reingested.push((
@@ -1791,6 +1841,10 @@ impl CubeExecutor {
                     refused.extend(scc.rules.iter().map(|(h, _)| (*h, reason.clone())));
                 }
             }
+        }
+        for (l, rows) in std::mem::take(&mut store.resident_rows).into_iter() {
+            produced.put(l, rows);
+            undecoded.take(l);
         }
         self.out_planes = std::mem::take(&mut store.resident);
         self.out_plane_globals = if self.out_planes.iter().next().is_some() {
