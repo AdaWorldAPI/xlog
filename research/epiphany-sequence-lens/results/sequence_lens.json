@@ -1,0 +1,316 @@
+{
+  "citation_pins": {
+    "lance_graph_main": "f7ee3858deaaebf5d3469ed88ac62f830d009974",
+    "lance_graph_recurrent_rs": "crates/lance-graph-onnx/src/recurrent.rs:127-140 (RecurrentDemand flags only), 746-761 (lstm_f32_demand lacks sequence_lens), 626-672 (i,o,f,c loop)",
+    "tract_main": "0ccc71257a9f3765e87276f00f4a5a6355f7dc5e",
+    "tract_common_rs": "onnx/src/ops/rec/common.rs:85-97 (Non constant seq_len / Non uniform seq_len / seq_len only supported for trivial noop case), 415-418 (rank and batch shape check)",
+    "onnx_op_lstm_py": "onnx/reference/ops/op_lstm.py main (retrieved 2026-12-28): _run parameter sequence_lens=None # noqa: ARG002 unused",
+    "lance_graph_scan_pr_2541": "merged at f7ee3858 (scan.rs, scan_continuation_witness.rs): state-only continuation cannot answer late unrequested past rows without replay from t=0"
+  },
+  "cases": {},
+  "upstream_onnx_common_lstm_executed": true,
+  "upstream_onnx_ignores_sequence_lens_bitwise": true,
+  "embedded_step_max_abs_diff_vs_upstream_full_T": 1.4901161193847656e-08,
+  "trivial_sequence_lens_equals_T_bitwise_cases": [
+    {
+      "direction": "forward",
+      "demand": [
+        true,
+        true,
+        true
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "forward",
+      "demand": [
+        true,
+        false,
+        false
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "forward",
+      "demand": [
+        false,
+        true,
+        true
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "forward",
+      "demand": [
+        false,
+        false,
+        true
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "reverse",
+      "demand": [
+        true,
+        true,
+        true
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "reverse",
+      "demand": [
+        true,
+        false,
+        false
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "reverse",
+      "demand": [
+        false,
+        true,
+        true
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "reverse",
+      "demand": [
+        false,
+        false,
+        true
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "bidirectional",
+      "demand": [
+        true,
+        true,
+        true
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "bidirectional",
+      "demand": [
+        true,
+        false,
+        false
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "bidirectional",
+      "demand": [
+        false,
+        true,
+        true
+      ],
+      "bitwise_equal": true
+    },
+    {
+      "direction": "bidirectional",
+      "demand": [
+        false,
+        false,
+        true
+      ],
+      "bitwise_equal": true
+    }
+  ],
+  "non_trivial_lengths_t_lt_L_cases": [
+    {
+      "direction": "forward",
+      "t_lt_L_active_Y_and_final_bitwise_vs_per_batch_window_reference": true,
+      "max_abs_err_vs_per_batch_window_reference": 0.0,
+      "row_steps_total": 24,
+      "row_steps_computed": 11,
+      "row_steps_skipped": 13,
+      "skipped_row_fraction": 0.541667
+    },
+    {
+      "direction": "reverse",
+      "t_lt_L_active_Y_and_final_bitwise_vs_per_batch_window_reference": true,
+      "max_abs_err_vs_per_batch_window_reference": 0.0,
+      "row_steps_total": 24,
+      "row_steps_computed": 11,
+      "row_steps_skipped": 13,
+      "skipped_row_fraction": 0.541667
+    },
+    {
+      "direction": "bidirectional",
+      "t_lt_L_active_Y_and_final_bitwise_vs_per_batch_window_reference": true,
+      "max_abs_err_vs_per_batch_window_reference": 0.0,
+      "row_steps_total": 48,
+      "row_steps_computed": 22,
+      "row_steps_skipped": 26,
+      "skipped_row_fraction": 0.541667
+    }
+  ],
+  "non_trivial_window_reference_all_active_Y_and_final_bitwise_exact": true,
+  "reverse_alignment_changes_final_hidden": true,
+  "padded_y_policy_changes_Y_but_not_Y_h": true,
+  "zero_length_preserves_nonzero_initial_h_and_c": true,
+  "omitted_slot_sentinel_cases": [
+    {
+      "direction": "forward",
+      "demand": [
+        false,
+        false,
+        true
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "reverse",
+      "demand": [
+        false,
+        false,
+        true
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "bidirectional",
+      "demand": [
+        false,
+        false,
+        true
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "forward",
+      "demand": [
+        false,
+        true,
+        false
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "reverse",
+      "demand": [
+        false,
+        true,
+        false
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "bidirectional",
+      "demand": [
+        false,
+        true,
+        false
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "forward",
+      "demand": [
+        true,
+        false,
+        false
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "reverse",
+      "demand": [
+        true,
+        false,
+        false
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "bidirectional",
+      "demand": [
+        true,
+        false,
+        false
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "forward",
+      "demand": [
+        false,
+        false,
+        false
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "reverse",
+      "demand": [
+        false,
+        false,
+        false
+      ],
+      "omitted_slots_untouched": true
+    },
+    {
+      "direction": "bidirectional",
+      "demand": [
+        false,
+        false,
+        false
+      ],
+      "omitted_slots_untouched": true
+    }
+  ],
+  "invalid_sequence_lens_typed_refusals": [
+    {
+      "input_repr": "[-1, 2, 3, 4]",
+      "typed_refusal_code": "SequenceLensNegative"
+    },
+    {
+      "input_repr": "[0, 2, 3, 7]",
+      "typed_refusal_code": "SequenceLensOutOfRange"
+    },
+    {
+      "input_repr": "[0.0, 2, 3, 4]",
+      "typed_refusal_code": "SequenceLensType"
+    },
+    {
+      "input_repr": "[True, 2, 3, 4]",
+      "typed_refusal_code": "SequenceLensType"
+    },
+    {
+      "input_repr": "[1, 2, 3]",
+      "typed_refusal_code": "SequenceLensShape"
+    },
+    {
+      "input_repr": "'all'",
+      "typed_refusal_code": "SequenceLensShape"
+    }
+  ],
+  "trajectory_retention_scaling": [
+    {
+      "T": 60,
+      "full_internal_trajectory_bytes": 1920,
+      "state_only_retained_internal_trajectory_bytes": 0
+    },
+    {
+      "T": 600,
+      "full_internal_trajectory_bytes": 19200,
+      "state_only_retained_internal_trajectory_bytes": 0
+    },
+    {
+      "T": 6000,
+      "full_internal_trajectory_bytes": 192000,
+      "state_only_retained_internal_trajectory_bytes": 0
+    }
+  ],
+  "decision": {
+    "admit_trivial_sequence_lens_equal_T": "YES (verified bitwise no-op across directions and all 4 output-demand combinations; matches Tract's admitted no-op condition)",
+    "admit_non_trivial_sequence_lens_now": "REFUSE (typed refusal): upstream ONNX reference ignores sequence_lens, Tract expansion rejects non-trivial lengths, lance-graph recurrent API lacks parameter, and reverse alignment + padded-Y semantics diverge",
+    "if_owner_adopts_explicit_convention": "state-only per-batch activity-mask continuation matched per-batch window reference (see max_abs_err_vs_per_batch_window_reference) while skipping inactive batch arithmetic and retaining 0 internal trajectory rows",
+    "reporting_boundary": "step_lstm is an independent numpy float32 model of the published ONNX/lance-graph gate equations; Rust kernels were not recompiled in this Python witness"
+  }
+}
