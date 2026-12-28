@@ -1,5 +1,5 @@
 {
-  "schema": "epiphany-02/stage-e-carrier-admission-v1",
+  "schema": "helix-ir/carrier-admission-v1",
   "baseline_commit": "e08afbdb690c54c98feba6effac9a5edd0f39684",
   "implementation_form": "executable Python research planner prototype (no unwired Rust public API added)",
   "input_keys_checked": [
@@ -47,12 +47,14 @@
       "re_anchor_policy": {
         "feasible": true,
         "anchor_interval": null,
-        "policy": "no re-anchor needed within horizon",
-        "unanchored_error_at_horizon": "4108933742199/65536000000000"
+        "policy": "no re-anchor needed across full observable horizon",
+        "max_unanchored_error_over_horizon": "4108933742199/65536000000000",
+        "error_at_final_step": "4108933742199/65536000000000"
       },
       "cost_evidence": {
         "marginal_resident_bytes": 2000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 20.0,
         "lookup_cost_model": 5.0,
         "total_window_cost_model": 47.56,
@@ -66,6 +68,11 @@
           "reasons": [],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -112,6 +119,7 @@
       "cost_evidence": {
         "marginal_resident_bytes": 1000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 10.0,
         "lookup_cost_model": 10.0,
         "total_window_cost_model": 32.56,
@@ -125,6 +133,11 @@
           "reasons": [],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -164,12 +177,14 @@
       "re_anchor_policy": {
         "feasible": true,
         "anchor_interval": null,
-        "policy": "no re-anchor needed within horizon",
-        "unanchored_error_at_horizon": "15937424601/100000000000"
+        "policy": "no re-anchor needed across full observable horizon",
+        "max_unanchored_error_over_horizon": "15937424601/100000000000",
+        "error_at_final_step": "15937424601/100000000000"
       },
       "cost_evidence": {
         "marginal_resident_bytes": 2000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 20.0,
         "lookup_cost_model": 4.0,
         "total_window_cost_model": 46.56,
@@ -185,6 +200,11 @@
           ],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -227,12 +247,14 @@
       "re_anchor_policy": {
         "feasible": true,
         "anchor_interval": null,
-        "policy": "no re-anchor needed within horizon",
-        "unanchored_error_at_horizon": "4108933742199/65536000000000"
+        "policy": "no re-anchor needed across full observable horizon",
+        "max_unanchored_error_over_horizon": "4108933742199/65536000000000",
+        "error_at_final_step": "4108933742199/65536000000000"
       },
       "cost_evidence": {
         "marginal_resident_bytes": 2000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 20.0,
         "lookup_cost_model": 5.0,
         "total_window_cost_model": 47.56,
@@ -248,6 +270,11 @@
           ],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -292,6 +319,7 @@
       "cost_evidence": {
         "marginal_resident_bytes": 1000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 10.0,
         "lookup_cost_model": 10.0,
         "total_window_cost_model": 32.56,
@@ -307,6 +335,11 @@
           ],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": false,
@@ -349,6 +382,7 @@
       "cost_evidence": {
         "marginal_resident_bytes": 1000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 0,
         "context_rebuild_cost_model": 10.0,
         "lookup_cost_model": 10.0,
         "total_window_cost_model": 32.56,
@@ -362,6 +396,11 @@
           "reasons": [],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "virtual_consequence_eliminated",
             "elimination_permitted": true,
             "closed_world_valid": true,
@@ -402,12 +441,14 @@
       "re_anchor_policy": {
         "feasible": true,
         "anchor_interval": null,
-        "policy": "no re-anchor needed within horizon",
-        "unanchored_error_at_horizon": "6439880978201/65536000000000"
+        "policy": "no re-anchor needed across full observable horizon",
+        "max_unanchored_error_over_horizon": "6439880978201/65536000000000",
+        "error_at_final_step": "6439880978201/65536000000000"
       },
       "cost_evidence": {
         "marginal_resident_bytes": 2000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 20.0,
         "lookup_cost_model": 6.0,
         "total_window_cost_model": 48.56,
@@ -421,6 +462,11 @@
           "reasons": [],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -463,12 +509,14 @@
       "re_anchor_policy": {
         "feasible": true,
         "anchor_interval": null,
-        "policy": "no re-anchor needed within horizon",
-        "unanchored_error_at_horizon": "6439880978201/65536000000000"
+        "policy": "no re-anchor needed across full observable horizon",
+        "max_unanchored_error_over_horizon": "6439880978201/65536000000000",
+        "error_at_final_step": "6439880978201/65536000000000"
       },
       "cost_evidence": {
         "marginal_resident_bytes": 2000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 20.0,
         "lookup_cost_model": 6.0,
         "total_window_cost_model": 48.56,
@@ -482,6 +530,11 @@
           "reasons": [],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -522,12 +575,14 @@
       "re_anchor_policy": {
         "feasible": true,
         "anchor_interval": null,
-        "policy": "no re-anchor needed within horizon",
-        "unanchored_error_at_horizon": "4108933742199/65536000000000"
+        "policy": "no re-anchor needed across full observable horizon",
+        "max_unanchored_error_over_horizon": "4108933742199/65536000000000",
+        "error_at_final_step": "4108933742199/65536000000000"
       },
       "cost_evidence": {
         "marginal_resident_bytes": 2000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 20.0,
         "lookup_cost_model": 5.0,
         "total_window_cost_model": 47.56,
@@ -541,6 +596,11 @@
           "reasons": [],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -583,6 +643,7 @@
       "cost_evidence": {
         "marginal_resident_bytes": 1000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 0,
         "context_rebuild_cost_model": 10.0,
         "lookup_cost_model": 10.0,
         "total_window_cost_model": 32.56,
@@ -598,6 +659,11 @@
           ],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "virtual_consequence_eliminated",
             "elimination_permitted": true,
             "closed_world_valid": true,
@@ -643,6 +709,7 @@
       "cost_evidence": {
         "marginal_resident_bytes": 1000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 10.0,
         "lookup_cost_model": 10.0,
         "total_window_cost_model": 32.56,
@@ -660,6 +727,11 @@
             "sufficiency_counterexample_word": [
               "swap"
             ],
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 2,
+              "sufficiency_model_supplied": true
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -704,6 +776,7 @@
       "cost_evidence": {
         "marginal_resident_bytes": 1000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 10.0,
         "lookup_cost_model": 10.0,
         "total_window_cost_model": 32.56,
@@ -717,6 +790,11 @@
           "reasons": [],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 3,
+              "sufficiency_model_supplied": true
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -756,11 +834,13 @@
       "re_anchor_policy": {
         "feasible": false,
         "anchor_interval": null,
-        "policy": "REFUSED: re-encoding degraded state is not a trusted re-anchor"
+        "max_unanchored_error_over_horizon": "61051/1000000",
+        "policy": "REFUSED: budget exceeded within horizon and no trusted reference re-anchor available (re-encoding degraded state is not a trusted re-anchor)"
       },
       "cost_evidence": {
         "marginal_resident_bytes": 2000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 20.0,
         "lookup_cost_model": 4.0,
         "total_window_cost_model": 46.56,
@@ -776,6 +856,11 @@
           ],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -815,12 +900,13 @@
       "re_anchor_policy": {
         "feasible": true,
         "anchor_interval": 4,
-        "policy": "trusted state re-anchor at largest safe spacing k (minimizes anchor frequency)",
-        "error_at_anchor_spacing": "4641/100000"
+        "policy": "trusted state re-anchor at largest safe spacing k (minimizes anchor frequency while bounding every interval step)",
+        "max_error_at_anchor_spacing": "4641/100000"
       },
       "cost_evidence": {
         "marginal_resident_bytes": 2000,
         "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
         "context_rebuild_cost_model": 20.0,
         "lookup_cost_model": 4.0,
         "total_window_cost_model": 46.56,
@@ -834,6 +920,11 @@
           "reasons": [],
           "detail": {
             "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
             "elimination_class": "no_elimination_resident_cause",
             "elimination_permitted": false,
             "closed_world_valid": true,
@@ -852,6 +943,477 @@
       },
       "presence_semantics_note": "exact presence plane native",
       "admitted": true
+    },
+    "requested_swap_outside_model_words_refused": {
+      "selected_representation": null,
+      "elimination_class": "virtual_consequence_eliminated",
+      "required_residual": [
+        "consumer_observable_residual_needed_to_separate_intervention_word"
+      ],
+      "continuation_representation": "state_only_residual",
+      "context_dependencies": [
+        "context_identity_inside_x",
+        "map_generation_epoch"
+      ],
+      "rebase_invalidation_law": "context identity inside x; any context-identity change invalidates S and forces rebuild from trusted source; presence/intake, derived presence and frame epoch published atomically; coordinate ordinal valid only within its map generation",
+      "numerical_error_budget": {
+        "budget": "2.0",
+        "gain_envelope_at_horizon": "0",
+        "arithmetic": "Fraction (exact rational)"
+      },
+      "re_anchor_policy": {
+        "feasible": true,
+        "anchor_interval": null,
+        "policy": "exact carrier: no numerical re-anchor"
+      },
+      "cost_evidence": {
+        "marginal_resident_bytes": 1000,
+        "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 0,
+        "context_rebuild_cost_model": 10.0,
+        "lookup_cost_model": 10.0,
+        "total_window_cost_model": 32.56,
+        "profitability_ok": true,
+        "kind": "model_estimate_not_measured_runtime"
+      },
+      "typed_refusal_reason": "SEMANTIC_REFUSAL:INTERVENTION_SUFFICIENCY_COUNTEREXAMPLE",
+      "decisions": {
+        "semantic_sufficiency": {
+          "ok": false,
+          "reasons": [
+            "INTERVENTION_SUFFICIENCY_COUNTEREXAMPLE"
+          ],
+          "detail": {
+            "sufficiency_counterexample_word": [
+              "swap"
+            ],
+            "intervention_coverage": {
+              "requested_alphabet": [
+                "swap"
+              ],
+              "checked_word_count": 2,
+              "sufficiency_model_supplied": true
+            },
+            "elimination_class": "virtual_consequence_eliminated",
+            "elimination_permitted": true,
+            "closed_world_valid": true,
+            "gain_envelope_at_horizon": "0",
+            "anchor_feasible": true,
+            "continuation_state_only_refused_for_late_past": false
+          }
+        },
+        "physical_executability": {
+          "ok": true,
+          "missing_capabilities": []
+        },
+        "economic_profitability": {
+          "ok": true
+        }
+      },
+      "presence_semantics_note": "exact presence plane native",
+      "admitted": false
+    },
+    "unsupported_intervention_alphabet_fails_closed": {
+      "selected_representation": null,
+      "elimination_class": "no_elimination_resident_cause",
+      "required_residual": [
+        "continuation_state_resident_cause",
+        "consumer_observable_residual_needed_to_separate_intervention_word"
+      ],
+      "continuation_representation": "resident_continuation_cause",
+      "context_dependencies": [
+        "context_identity_inside_x",
+        "map_generation_epoch"
+      ],
+      "rebase_invalidation_law": "context identity inside x; any context-identity change invalidates S and forces rebuild from trusted source; presence/intake, derived presence and frame epoch published atomically; coordinate ordinal valid only within its map generation",
+      "numerical_error_budget": {
+        "budget": "2.0",
+        "gain_envelope_at_horizon": "0",
+        "arithmetic": "Fraction (exact rational)"
+      },
+      "re_anchor_policy": {
+        "feasible": true,
+        "anchor_interval": null,
+        "policy": "exact carrier: no numerical re-anchor"
+      },
+      "cost_evidence": {
+        "marginal_resident_bytes": 1000,
+        "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
+        "context_rebuild_cost_model": 10.0,
+        "lookup_cost_model": 10.0,
+        "total_window_cost_model": 32.56,
+        "profitability_ok": true,
+        "kind": "model_estimate_not_measured_runtime"
+      },
+      "typed_refusal_reason": "SEMANTIC_REFUSAL:INTERVENTION_ALPHABET_COVERAGE_MISSING|INTERVENTION_SUFFICIENCY_COUNTEREXAMPLE",
+      "decisions": {
+        "semantic_sufficiency": {
+          "ok": false,
+          "reasons": [
+            "INTERVENTION_ALPHABET_COVERAGE_MISSING",
+            "INTERVENTION_SUFFICIENCY_COUNTEREXAMPLE"
+          ],
+          "detail": {
+            "sufficiency_counterexample_word": [
+              "swap"
+            ],
+            "intervention_coverage": {
+              "requested_alphabet": [
+                "teleport"
+              ],
+              "checked_word_count": 3,
+              "sufficiency_model_supplied": true
+            },
+            "elimination_class": "no_elimination_resident_cause",
+            "elimination_permitted": false,
+            "closed_world_valid": true,
+            "gain_envelope_at_horizon": "0",
+            "anchor_feasible": true,
+            "continuation_state_only_refused_for_late_past": false
+          }
+        },
+        "physical_executability": {
+          "ok": true,
+          "missing_capabilities": []
+        },
+        "economic_profitability": {
+          "ok": true
+        }
+      },
+      "presence_semantics_note": "exact presence plane native",
+      "admitted": false
+    },
+    "non_trivial_intervention_without_model_fails_closed": {
+      "selected_representation": null,
+      "elimination_class": "no_elimination_resident_cause",
+      "required_residual": [
+        "continuation_state_resident_cause"
+      ],
+      "continuation_representation": "resident_continuation_cause",
+      "context_dependencies": [
+        "context_identity_inside_x",
+        "map_generation_epoch"
+      ],
+      "rebase_invalidation_law": "context identity inside x; any context-identity change invalidates S and forces rebuild from trusted source; presence/intake, derived presence and frame epoch published atomically; coordinate ordinal valid only within its map generation",
+      "numerical_error_budget": {
+        "budget": "2.0",
+        "gain_envelope_at_horizon": "0",
+        "arithmetic": "Fraction (exact rational)"
+      },
+      "re_anchor_policy": {
+        "feasible": true,
+        "anchor_interval": null,
+        "policy": "exact carrier: no numerical re-anchor"
+      },
+      "cost_evidence": {
+        "marginal_resident_bytes": 1000,
+        "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
+        "context_rebuild_cost_model": 10.0,
+        "lookup_cost_model": 10.0,
+        "total_window_cost_model": 32.56,
+        "profitability_ok": true,
+        "kind": "model_estimate_not_measured_runtime"
+      },
+      "typed_refusal_reason": "SEMANTIC_REFUSAL:INTERVENTION_COVERAGE_MODEL_MISSING",
+      "decisions": {
+        "semantic_sufficiency": {
+          "ok": false,
+          "reasons": [
+            "INTERVENTION_COVERAGE_MODEL_MISSING"
+          ],
+          "detail": {
+            "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [
+                "swap"
+              ],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
+            "elimination_class": "no_elimination_resident_cause",
+            "elimination_permitted": false,
+            "closed_world_valid": true,
+            "gain_envelope_at_horizon": "0",
+            "anchor_feasible": true,
+            "continuation_state_only_refused_for_late_past": false
+          }
+        },
+        "physical_executability": {
+          "ok": true,
+          "missing_capabilities": []
+        },
+        "economic_profitability": {
+          "ok": true
+        }
+      },
+      "presence_semantics_note": "exact presence plane native",
+      "admitted": false
+    },
+    "early_horizon_envelope_peak_without_trusted_anchor_refused": {
+      "selected_representation": null,
+      "elimination_class": "no_elimination_resident_cause",
+      "required_residual": [
+        "continuation_state_resident_cause",
+        "separate_epistemic_presence_plane"
+      ],
+      "continuation_representation": "resident_continuation_cause",
+      "context_dependencies": [
+        "context_identity_inside_x",
+        "map_generation_epoch"
+      ],
+      "rebase_invalidation_law": "context identity inside x; any context-identity change invalidates S and forces rebuild from trusted source; presence/intake, derived presence and frame epoch published atomically; coordinate ordinal valid only within its map generation",
+      "numerical_error_budget": {
+        "budget": "0.2",
+        "gain_envelope_at_horizon": "65408923864764273654808498994832671071554186364742557520554987596220739984207607524766947725598062798146617449708609667122290206027/405648192073033408478945025720320000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "arithmetic": "Fraction (exact rational)"
+      },
+      "re_anchor_policy": {
+        "feasible": false,
+        "anchor_interval": null,
+        "max_unanchored_error_over_horizon": "1",
+        "policy": "REFUSED: budget exceeded within horizon and no trusted reference re-anchor available (re-encoding degraded state is not a trusted re-anchor)"
+      },
+      "cost_evidence": {
+        "marginal_resident_bytes": 2000,
+        "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
+        "context_rebuild_cost_model": 20.0,
+        "lookup_cost_model": 5.0,
+        "total_window_cost_model": 47.56,
+        "profitability_ok": true,
+        "kind": "model_estimate_not_measured_runtime"
+      },
+      "typed_refusal_reason": "SEMANTIC_REFUSAL:NUMERICAL_ERROR_ENVELOPE_UNMEETABLE_WITH_TRUSTED_REANCHOR",
+      "decisions": {
+        "semantic_sufficiency": {
+          "ok": false,
+          "reasons": [
+            "NUMERICAL_ERROR_ENVELOPE_UNMEETABLE_WITH_TRUSTED_REANCHOR"
+          ],
+          "detail": {
+            "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
+            "elimination_class": "no_elimination_resident_cause",
+            "elimination_permitted": false,
+            "closed_world_valid": true,
+            "gain_envelope_at_horizon": "65408923864764273654808498994832671071554186364742557520554987596220739984207607524766947725598062798146617449708609667122290206027/405648192073033408478945025720320000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "anchor_feasible": false,
+            "continuation_state_only_refused_for_late_past": false
+          }
+        },
+        "physical_executability": {
+          "ok": true,
+          "missing_capabilities": []
+        },
+        "economic_profitability": {
+          "ok": true
+        }
+      },
+      "presence_semantics_note": "FPU9 P<K signed sign is numerical, NOT epistemic presence; m/128 at scale 1/128 separate from presence; separate presence plane required",
+      "admitted": false
+    },
+    "missing_trusted_reference_evidence_fails_closed": {
+      "selected_representation": null,
+      "elimination_class": "no_elimination_resident_cause",
+      "required_residual": [
+        "continuation_state_resident_cause"
+      ],
+      "continuation_representation": "resident_continuation_cause",
+      "context_dependencies": [
+        "context_identity_inside_x",
+        "map_generation_epoch"
+      ],
+      "rebase_invalidation_law": "context identity inside x; any context-identity change invalidates S and forces rebuild from trusted source; presence/intake, derived presence and frame epoch published atomically; coordinate ordinal valid only within its map generation",
+      "numerical_error_budget": {
+        "budget": "0.0135",
+        "gain_envelope_at_horizon": "61051/1000000",
+        "arithmetic": "Fraction (exact rational)"
+      },
+      "re_anchor_policy": {
+        "feasible": false,
+        "anchor_interval": null,
+        "max_unanchored_error_over_horizon": "61051/1000000",
+        "policy": "REFUSED: budget exceeded within horizon and no trusted reference re-anchor available (re-encoding degraded state is not a trusted re-anchor)"
+      },
+      "cost_evidence": {
+        "marginal_resident_bytes": 2000,
+        "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
+        "context_rebuild_cost_model": 20.0,
+        "lookup_cost_model": 4.0,
+        "total_window_cost_model": 46.56,
+        "profitability_ok": true,
+        "kind": "model_estimate_not_measured_runtime"
+      },
+      "typed_refusal_reason": "SEMANTIC_REFUSAL:NUMERICAL_ERROR_ENVELOPE_UNMEETABLE_WITH_TRUSTED_REANCHOR",
+      "decisions": {
+        "semantic_sufficiency": {
+          "ok": false,
+          "reasons": [
+            "NUMERICAL_ERROR_ENVELOPE_UNMEETABLE_WITH_TRUSTED_REANCHOR"
+          ],
+          "detail": {
+            "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
+            "elimination_class": "no_elimination_resident_cause",
+            "elimination_permitted": false,
+            "closed_world_valid": true,
+            "gain_envelope_at_horizon": "61051/1000000",
+            "anchor_feasible": false,
+            "continuation_state_only_refused_for_late_past": false
+          }
+        },
+        "physical_executability": {
+          "ok": true,
+          "missing_capabilities": []
+        },
+        "economic_profitability": {
+          "ok": true
+        }
+      },
+      "presence_semantics_note": "exact presence plane native",
+      "admitted": false
+    },
+    "mandatory_continuation_storage_charged_despite_retain_false": {
+      "selected_representation": null,
+      "elimination_class": "no_elimination_resident_cause",
+      "required_residual": [
+        "continuation_state_resident_cause"
+      ],
+      "continuation_representation": "resident_continuation_cause",
+      "context_dependencies": [
+        "context_identity_inside_x",
+        "map_generation_epoch"
+      ],
+      "rebase_invalidation_law": "context identity inside x; any context-identity change invalidates S and forces rebuild from trusted source; presence/intake, derived presence and frame epoch published atomically; coordinate ordinal valid only within its map generation",
+      "numerical_error_budget": {
+        "budget": "2.0",
+        "gain_envelope_at_horizon": "0",
+        "arithmetic": "Fraction (exact rational)"
+      },
+      "re_anchor_policy": {
+        "feasible": true,
+        "anchor_interval": null,
+        "policy": "exact carrier: no numerical re-anchor"
+      },
+      "cost_evidence": {
+        "marginal_resident_bytes": 1000,
+        "continuation_state_bytes": 1000000,
+        "mandatory_continuation_storage_bytes": 1000000,
+        "context_rebuild_cost_model": 10.0,
+        "lookup_cost_model": 10.0,
+        "total_window_cost_model": 5030.0,
+        "profitability_ok": false,
+        "kind": "model_estimate_not_measured_runtime"
+      },
+      "typed_refusal_reason": "ECONOMIC_PROFITABILITY_REFUSAL (semantic and physical gates passed; not a semantic failure)",
+      "decisions": {
+        "semantic_sufficiency": {
+          "ok": true,
+          "reasons": [],
+          "detail": {
+            "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
+            "elimination_class": "no_elimination_resident_cause",
+            "elimination_permitted": false,
+            "closed_world_valid": true,
+            "gain_envelope_at_horizon": "0",
+            "anchor_feasible": true,
+            "continuation_state_only_refused_for_late_past": false
+          }
+        },
+        "physical_executability": {
+          "ok": true,
+          "missing_capabilities": []
+        },
+        "economic_profitability": {
+          "ok": false
+        }
+      },
+      "presence_semantics_note": "exact presence plane native",
+      "admitted": false
+    },
+    "missing_presence_semantics_declaration_fails_closed": {
+      "selected_representation": null,
+      "elimination_class": "no_elimination_resident_cause",
+      "required_residual": [
+        "continuation_state_resident_cause",
+        "separate_epistemic_presence_plane"
+      ],
+      "continuation_representation": "resident_continuation_cause",
+      "context_dependencies": [
+        "context_identity_inside_x",
+        "map_generation_epoch"
+      ],
+      "rebase_invalidation_law": "context identity inside x; any context-identity change invalidates S and forces rebuild from trusted source; presence/intake, derived presence and frame epoch published atomically; coordinate ordinal valid only within its map generation",
+      "numerical_error_budget": {
+        "budget": "2.0",
+        "gain_envelope_at_horizon": "6439880978201/65536000000000",
+        "arithmetic": "Fraction (exact rational)"
+      },
+      "re_anchor_policy": {
+        "feasible": true,
+        "anchor_interval": null,
+        "policy": "no re-anchor needed across full observable horizon",
+        "max_unanchored_error_over_horizon": "6439880978201/65536000000000",
+        "error_at_final_step": "6439880978201/65536000000000"
+      },
+      "cost_evidence": {
+        "marginal_resident_bytes": 2000,
+        "continuation_state_bytes": 512,
+        "mandatory_continuation_storage_bytes": 512,
+        "context_rebuild_cost_model": 20.0,
+        "lookup_cost_model": 6.0,
+        "total_window_cost_model": 48.56,
+        "profitability_ok": true,
+        "kind": "model_estimate_not_measured_runtime"
+      },
+      "typed_refusal_reason": "SEMANTIC_REFUSAL:EPISTEMIC_PRESENCE_SEMANTICS_UNDEFINED",
+      "decisions": {
+        "semantic_sufficiency": {
+          "ok": false,
+          "reasons": [
+            "EPISTEMIC_PRESENCE_SEMANTICS_UNDEFINED"
+          ],
+          "detail": {
+            "sufficiency_counterexample_word": null,
+            "intervention_coverage": {
+              "requested_alphabet": [],
+              "checked_word_count": 0,
+              "sufficiency_model_supplied": false
+            },
+            "elimination_class": "no_elimination_resident_cause",
+            "elimination_permitted": false,
+            "closed_world_valid": true,
+            "gain_envelope_at_horizon": "6439880978201/65536000000000",
+            "anchor_feasible": true,
+            "continuation_state_only_refused_for_late_past": false
+          }
+        },
+        "physical_executability": {
+          "ok": true,
+          "missing_capabilities": []
+        },
+        "economic_profitability": {
+          "ok": true
+        }
+      },
+      "presence_semantics_note": "Codec9 P bit is polarity, NOT presence; negative lanes are touched; decode(bottom)=NaN != Abakus add_pm identity; bridge required",
+      "admitted": false
     }
   },
   "limits": [

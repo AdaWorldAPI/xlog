@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage E: HELIX-IR carrier admission prototype planner pass (EPiphany-02).
+"""HELIX-IR carrier admission planner pass for intervention-safe continuations.
 
 Consumes 8 inputs and produces 10 outputs. The three admission decisions
 (semantic sufficiency, physical executability, economic profitability) are
@@ -90,32 +90,47 @@ def gain_envelope(l, eps, e0, steps):
     return e
 
 
+def horizon_envelope_trace(l, eps, e0, horizon):
+    """Exact E(0)..E(horizon) trace under E(n+1) = L*E(n) + eps."""
+    l, eps, e = Fraction(l), Fraction(eps), Fraction(e0)
+    trace = [e]
+    for _ in range(horizon):
+        e = l * e + eps
+        trace.append(e)
+    return trace
+
+
 def compute_anchor(car, nc, cont):
     if not car["approximate"]:
         return {"feasible": True, "anchor_interval": None, "policy": "exact carrier: no numerical re-anchor"}
     return anchor_policy(car["error_gain"], car["error_per_step"], nc.get("initial_error", 0),
                          Fraction(str(nc.get("error_budget", 1))), cont.get("horizon_steps", 1),
-                         cont.get("trusted_reference_available", True))
+                         cont.get("trusted_reference_available") is True)
 
 
 def anchor_policy(l, eps, e0, budget, required_horizon, trusted_reference_available):
     l, eps, e0, budget = Fraction(l), Fraction(eps), Fraction(e0), Fraction(budget)
-    if budget <= 0 and e0 > 0:
-        return {"feasible": False, "anchor_interval": 0, "reason": "initial error exceeds zero budget"}
-    if gain_envelope(l, eps, e0, required_horizon) <= budget:
-        return {"feasible": True, "anchor_interval": None, "policy": "no re-anchor needed within horizon",
-                "unanchored_error_at_horizon": str(gain_envelope(l, eps, e0, required_horizon))}
-    # Smallest anchor interval k keeping periodic re-anchoring within budget on steady-state envelope:
-    # after anchor at multiples of k, worst residual is E(k) with E0 residual at anchor = e_res.
-    # Trusted re-anchor resets error to trusted reference residual (e_ref = e0).
+    horizon = max(0, int(required_horizon))
+    trace = horizon_envelope_trace(l, eps, e0, horizon)
+    hmax = max(trace)  # includes E(0) and every intermediate peak, not only E(horizon)
+    if hmax <= budget:
+        return {"feasible": True, "anchor_interval": None,
+                "policy": "no re-anchor needed across full observable horizon",
+                "max_unanchored_error_over_horizon": str(hmax),
+                "error_at_final_step": str(trace[-1])}
     if not trusted_reference_available:
         return {"feasible": False, "anchor_interval": None,
-                "policy": "REFUSED: re-encoding degraded state is not a trusted re-anchor"}
-    for k in range(required_horizon, 0, -1):
-        if gain_envelope(l, eps, e0, k) <= budget:
-            return {"feasible": True, "anchor_interval": k, "policy": "trusted state re-anchor at largest safe spacing k (minimizes anchor frequency)",
-                    "error_at_anchor_spacing": str(gain_envelope(l, eps, e0, k))}
-    return {"feasible": False, "anchor_interval": None, "policy": "REFUSED: no spacing within horizon meets budget"}
+                "max_unanchored_error_over_horizon": str(hmax),
+                "policy": "REFUSED: budget exceeded within horizon and no trusted reference re-anchor available (re-encoding degraded state is not a trusted re-anchor)"}
+    for k in range(horizon, 0, -1):
+        interval_max = max(horizon_envelope_trace(l, eps, e0, k))
+        if interval_max <= budget:
+            return {"feasible": True, "anchor_interval": k,
+                    "policy": "trusted state re-anchor at largest safe spacing k (minimizes anchor frequency while bounding every interval step)",
+                    "max_error_at_anchor_spacing": str(interval_max)}
+    return {"feasible": False, "anchor_interval": None,
+            "max_unanchored_error_over_horizon": str(hmax),
+            "policy": "REFUSED: no spacing within horizon meets budget"}
 
 
 # ---------- The 3 independent pure decisions ----------
@@ -130,14 +145,34 @@ def decide_semantic(i):
     # 2. Presence semantics bridge requirements (polarity P != presence; sign != presence).
     if d.get("needs_epistemic_presence", False) and not car["presence_native"]:
         bridge = car.get("requires_presence_bridge")
-        if not bridge or not nc.get("presence_semantics_contract_declared", True):
+        if not bridge or nc.get("presence_semantics_contract_declared") is not True:
             reasons.append("EPISTEMIC_PRESENCE_SEMANTICS_UNDEFINED")
     # 3. Consumer observation kernel contract S(x)==S(x') => O(w.x)==O(w.x') for all admitted w.
     suff_ok, witness = True, None
+    iv = i.get("interventions", {})
+    req_words = {tuple(w) for w in iv.get("words", []) if isinstance(w, (list, tuple))}
+    req_alpha = set(iv.get("alphabet", [])) | {a for w in req_words for a in w}
+    intervention_coverage = {
+        "requested_alphabet": sorted(req_alpha),
+        "checked_word_count": 0,
+        "sufficiency_model_supplied": "sufficiency_model" in i,
+    }
     if "sufficiency_model" in i:
-        suff_ok, witness = exact_word_sufficiency(i["sufficiency_model"])
+        model = i["sufficiency_model"]
+        model_alpha = set(model.get("intervention_actions", []))
+        missing_alpha = sorted(req_alpha - model_alpha)
+        if missing_alpha:
+            reasons.append("INTERVENTION_ALPHABET_COVERAGE_MISSING")
+        # Derive checked words from BOTH the model and the intervention contract's requested words.
+        combined_words = sorted({tuple(w) for w in model["words"]} | req_words, key=lambda w: (len(w), w))
+        intervention_coverage["checked_word_count"] = len(combined_words)
+        model_checked = {**model, "words": [list(w) for w in combined_words]}
+        suff_ok, witness = exact_word_sufficiency(model_checked)
         if not suff_ok:
             reasons.append("INTERVENTION_SUFFICIENCY_COUNTEREXAMPLE")
+    elif req_alpha or any(len(w) > 0 for w in req_words):
+        # Fail closed: non-trivial intervention alphabet requested with no sufficiency model coverage.
+        reasons.append("INTERVENTION_COVERAGE_MODEL_MISSING")
     # 4. Elimination vs resident-cause continuation: unknown consumers break closed world unless isolated.
     closed_world_valid = c.get("known", c.get("name") in KNOWN_CONSUMERS) or c.get("explicitly_isolated", False)
     elimination_requested = d.get("request_intermediate_elimination", False)
@@ -164,6 +199,7 @@ def decide_semantic(i):
         pass
     return len(reasons) == 0, reasons, {
         "sufficiency_counterexample_word": witness,
+        "intervention_coverage": intervention_coverage,
         "elimination_class": elim_class,
         "elimination_permitted": elimination_permitted,
         "closed_world_valid": closed_world_valid,
@@ -196,11 +232,18 @@ def marginal_cost_model(i):
     rebuild_cost = context_changes * float(marginal_bytes) * 0.01
     query_rate = float(d.get("queries_per_window", 10))
     lookup_cost = query_rate * cells * float(car["unit_cost"]) * 0.001
-    continuation_state_bytes = cont.get("state_bytes", 0) if cont.get("retain_state", True) else 0
+    # Mandatory continuation storage: when elimination is NOT permitted, the continuation is a
+    # resident cause and its state must exist across queries regardless of retain_state preference.
+    consumer = i["consumer"]
+    closed_world_valid_econ = (consumer.get("known") is True or consumer.get("name") in KNOWN_CONSUMERS or consumer.get("explicitly_isolated") is True)
+    elimination_ok_econ = (d.get("request_intermediate_elimination", False) and closed_world_valid_econ and cont.get("all_admitted_consumers_accounted") is True)
+    mandatory_continuation_storage = not elimination_ok_econ
+    continuation_state_bytes = cont.get("state_bytes", 0) if (mandatory_continuation_storage or cont.get("retain_state") is True) else 0
     total_cost = marginal_bytes * 0.01 + rebuild_cost + lookup_cost + continuation_state_bytes * 0.005
     return {
         "marginal_resident_bytes": marginal_bytes,
         "continuation_state_bytes": continuation_state_bytes,
+        "mandatory_continuation_storage_bytes": cont.get("state_bytes", 0) if mandatory_continuation_storage else 0,
         "context_rebuild_cost_model": rebuild_cost,
         "lookup_cost_model": lookup_cost,
         "total_window_cost_model": round(total_cost, 6),
@@ -324,7 +367,7 @@ def base_inputs(**overrides):
             "request_intermediate_elimination": False, "needs_unrequested_past_timesteps": False,
             "retained_coordinates": 1000, "queries_per_window": 10,
         },
-        "interventions": {"words": ["identity"]},
+        "interventions": {"alphabet": [], "words": [[]]},
         "continuation": {
             "horizon_steps": 10, "all_admitted_consumers_accounted": True, "replayable_from_inputs": True,
             "context_changes_per_window": 1, "state_bytes": 512, "retain_state": True, "trusted_reference_available": True,
@@ -439,6 +482,59 @@ def main():
     assert r["admitted"] and r["re_anchor_policy"]["feasible"] and r["re_anchor_policy"]["anchor_interval"] == 4
     scenarios["gain_envelope_with_trusted_reanchor_admitted"] = r
 
+    # 9b. Requested intervention words absent from model.words are checked (Codex regression) and unsupported alphabet fails closed.
+    sm_gap = swap_sufficiency_model()
+    sm_gap["words"] = [[]]
+    i = base_inputs(demand={"request_intermediate_elimination": True},
+                    interventions={"alphabet": ["swap"], "words": [["swap"]]},
+                    sufficiency_model=sm_gap)
+    r = run_pass(i)
+    assert not r["admitted"] and r["decisions"]["semantic_sufficiency"]["detail"]["sufficiency_counterexample_word"] == ["swap"]
+    scenarios["requested_swap_outside_model_words_refused"] = r
+
+    r = run_pass(base_inputs(interventions={"alphabet": ["teleport"], "words": [["teleport"]]}, sufficiency_model=swap_sufficiency_model()))
+    assert not r["admitted"] and "INTERVENTION_ALPHABET_COVERAGE_MISSING" in r["decisions"]["semantic_sufficiency"]["reasons"]
+    scenarios["unsupported_intervention_alphabet_fails_closed"] = r
+
+    r = run_pass(base_inputs(interventions={"alphabet": ["swap"], "words": [["swap"]]}))
+    assert not r["admitted"] and "INTERVENTION_COVERAGE_MODEL_MISSING" in r["decisions"]["semantic_sufficiency"]["reasons"]
+    scenarios["non_trivial_intervention_without_model_fails_closed"] = r
+
+    # 9c. Full-horizon numerical envelope check (contracting L=19/20, E0=1, budget 0.2, horizon 100, no trusted reference):
+    # terminal E(100) is within budget, but E(0)=1 and early steps exceed budget.
+    l9 = CARRIERS["fpu9_lane"]["error_gain"]; e9 = CARRIERS["fpu9_lane"]["error_per_step"]
+    assert gain_envelope(l9, e9, 1, 100) <= Fraction(1, 5), "regression requires terminal step alone to pass"
+    i = base_inputs(demand={"candidate_carrier": "fpu9_lane", "needs_epistemic_presence": True},
+                    numerical_contract={"error_budget": "0.2", "initial_error": 1},
+                    continuation={"horizon_steps": 100, "trusted_reference_available": False})
+    r = run_pass(i)
+    assert not r["admitted"] and "NUMERICAL_ERROR_ENVELOPE_UNMEETABLE_WITH_TRUSTED_REANCHOR" in r["decisions"]["semantic_sufficiency"]["reasons"]
+    assert r["re_anchor_policy"]["feasible"] is False
+    scenarios["early_horizon_envelope_peak_without_trusted_anchor_refused"] = r
+
+    # Missing trusted_reference_available key must be treated as unknown/False (never default True).
+    inp = base_inputs(demand={"candidate_carrier": "bf16_limb", "needs_epistemic_presence": False},
+                      numerical_contract={"error_budget": "0.0135"}, continuation={"horizon_steps": 5})
+    del inp["continuation"]["trusted_reference_available"]
+    r = run_pass(inp)
+    assert not r["admitted"] and r["re_anchor_policy"]["feasible"] is False
+    scenarios["missing_trusted_reference_evidence_fails_closed"] = r
+
+    # 9d. Mandatory continuation storage charged even when retain_state=False.
+    r = run_pass(base_inputs(demand={"retained_coordinates": 1000},
+                             continuation={"state_bytes": 1000000, "retain_state": False},
+                             resource_budget={"max_resident_bytes": 2000}))
+    assert r["decisions"]["semantic_sufficiency"]["ok"] and not r["decisions"]["economic_profitability"]["ok"]
+    assert r["cost_evidence"]["continuation_state_bytes"] == 1000000 and not r["admitted"]
+    scenarios["mandatory_continuation_storage_charged_despite_retain_false"] = r
+
+    # 9e. Missing presence-semantics declaration (key absent, not False) fails closed.
+    inp = base_inputs(demand={"candidate_carrier": "codec9_lane", "needs_epistemic_presence": True})
+    del inp["numerical_contract"]["presence_semantics_contract_declared"]
+    r = run_pass(inp)
+    assert not r["admitted"] and "EPISTEMIC_PRESENCE_SEMANTICS_UNDEFINED" in r["decisions"]["semantic_sufficiency"]["reasons"]
+    scenarios["missing_presence_semantics_declaration_fails_closed"] = r
+
     # 10. Contract sweep: for every combination of independent gate toggles, admitted == (sem and phys and econ),
     # and typed_refusal_reason matches the highest-precedence failing gate only.
     import itertools
@@ -465,7 +561,7 @@ def main():
             sweep_count += 1
 
     out = {
-        "schema": "epiphany-02/stage-e-carrier-admission-v1",
+        "schema": "helix-ir/carrier-admission-v1",
         "baseline_commit": "e08afbdb690c54c98feba6effac9a5edd0f39684",
         "implementation_form": "executable Python research planner prototype (no unwired Rust public API added)",
         "input_keys_checked": sorted(base_inputs().keys()),
