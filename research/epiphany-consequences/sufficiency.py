@@ -1,15 +1,23 @@
 """Intervention distinguishability contract (A4).
 
+Behavior: carrier observations must agree under every admitted intervention word.
+
 Contract for carrier S(x), observation O(x), context inside state x, and admitted
 intervention alphabet A:
     for all reachable x, x' and all finite words w over A:
         S(x) == S(x')  =>  O(w.x) == O(w.x')
 
-Finite closed model exact method: greatest-fixpoint computation over reachable
-S-compatible state pairs (equivalent to exhaustive verification of all finite
-intervention words — convergence over finite relation proves unbounded word
-length on the closed finite state set, NOT a sample). Minimal counterexample
-word is found by BFS over S-equivalent reachable state pairs.
+Finite closed model exact method:
+1. Compute the greatest observational equivalence independently of S: start from
+   all O-equal pairs of states and keep a pair while every admitted successor pair
+   stays O-equivalent. This relation includes pairs whose carrier values diverge.
+2. Check that S-equality refines that observational equivalence (every S-equal
+   reachable pair lies inside it).
+3. Separately compute transition realizability for autonomous resident runs: BFS
+   over pairs reachable by common intervention words from admitted initial state
+   pairs, so jointly realizable pairs are distinguished from cross-product-only
+   state pairs. Convergence of the greatest fixpoint on a finite relation proves
+   all finite word lengths on this closed model (not a finite-sample claim).
 Bounded word-length tests are provided separately and ALWAYS labelled bounded.
 """
 import json
@@ -30,31 +38,58 @@ def reachable_states(states, initial_states, transitions):
     return seen
 
 
+def greatest_observational_equivalence(universe, actions, trans, O_of):
+    """Greatest fixpoint over O-equal pairs WITHOUT restricting successors by S."""
+    pairs = {(x, y) for x in universe for y in universe if O_of(x) == O_of(y)}
+    iterations = 0
+    while True:
+        nxt = {(x, y) for (x, y) in pairs
+               if all((trans[a].get(x, ("SINK",)), trans[a].get(y, ("SINK",))) in pairs for a in actions)}
+        iterations += 1
+        if nxt == pairs:
+            return pairs, iterations
+        pairs = nxt
+
+
+def jointly_realizable_pairs(initial_states, actions, trans, S_of):
+    """Pairs reachable by a common intervention word from S-equal initial pairs
+    (two autonomous resident executions fed the same intervention history)."""
+    starts = {(u, v) for u in initial_states for v in initial_states if S_of(u) == S_of(v)}
+    seen = set(starts)
+    q = deque(sorted(seen, key=repr))
+    while q:
+        x, y = q.popleft()
+        for a in actions:
+            ns = (trans[a].get(x, ("SINK",)), trans[a].get(y, ("SINK",)))
+            if ns not in seen:
+                seen.add(ns)
+                q.append(ns)
+    return seen
+
+
 def exact_sufficiency(states, initial_states, transitions, S_of, O_of):
     actions = sorted(transitions.keys())
     trans = transitions
     R = reachable_states(states, initial_states, trans)
-    # Greatest fixpoint over S-equal pairs starting from those with equal current O.
-    pairs = {(x, y) for x in R for y in R if S_of(x) == S_of(y) and O_of(x) == O_of(y)}
-    iterations = 0
-    while True:
-        nxt = {(x, y) for (x, y) in pairs if all((trans[a].get(x, ("SINK",)), trans[a].get(y, ("SINK",))) in pairs for a in actions)}
-        iterations += 1
-        if nxt == pairs:
-            break
-        pairs = nxt
-    # Check whether every S-equal pair (including those with different O) is in the fixpoint relation.
+    universe = set(R)
+    for x in list(R):
+        for a in actions:
+            universe.add(trans[a].get(x, ("SINK",)))
+    obs_pairs, iterations = greatest_observational_equivalence(universe, actions, trans, O_of)
     s_equal = {(x, y) for x in R for y in R if S_of(x) == S_of(y)}
-    bad = s_equal - pairs
-    # Minimal counterexample word by BFS over S-equivalent pairs from initial/current S-equal pairs:
+    bad = s_equal - obs_pairs
+    joint = jointly_realizable_pairs(initial_states, actions, trans, S_of)
+    s_equal_joint = {(x, y) for (x, y) in joint if S_of(x) == S_of(y)}
+    bad_joint = s_equal_joint - obs_pairs
+
     minimal_word = None
     if bad:
         parent = {}
         queue = deque()
-        for (x, y) in sorted(s_equal, key=repr):
-            if (x, y) not in parent:
-                parent[(x, y)] = None
-                queue.append((x, y))
+        for pair in sorted(s_equal, key=repr):
+            if pair not in parent:
+                parent[pair] = None
+                queue.append(pair)
         found = None
         while queue and found is None:
             cur = queue.popleft()
@@ -64,11 +99,7 @@ def exact_sufficiency(states, initial_states, transitions, S_of, O_of):
                 break
             for a in actions:
                 ns = (trans[a].get(x, ("SINK",)), trans[a].get(y, ("SINK",)))
-                if S_of(ns[0]) != S_of(ns[1]):
-                    # Note: contract only constrains pairs that REMAIN S-equal? No —
-                    # S(x)==S(x') at t=0 constrains O(w.x)==O(w.x') AFTER w, regardless
-                    # of whether S stays equal mid-way. Do not prune on S of successors!
-                    pass
+                # Do NOT prune when S diverges mid-word: O must stay equal even then.
                 if ns not in parent:
                     parent[ns] = (cur, a)
                     queue.append(ns)
@@ -82,10 +113,15 @@ def exact_sufficiency(states, initial_states, transitions, S_of, O_of):
             minimal_word = list(reversed(word))
     return {
         "sufficient_all_words": len(bad) == 0,
-        "method": "EXACT greatest-fixpoint over reachable S-equal pairs on finite closed model (proves all finite words over admitted alphabet on this model; not a finite-sample claim about an unbounded domain)",
+        "sufficient_jointly_realizable_pairs": len(bad_joint) == 0,
+        "method": "EXACT greatest observational equivalence over O-equal pairs (independent of S), then refinement check that every S-equal reachable pair is observationally equivalent (proves all finite words over admitted alphabet on this closed model)",
         "reachable_states": len(R),
+        "observational_equivalence_pairs": len(obs_pairs),
         "fixpoint_iterations": iterations,
         "S_equal_pairs_checked": len(s_equal),
+        "jointly_realizable_S_equal_pairs": len(s_equal_joint),
+        "cross_only_S_equal_pairs_not_jointly_realizable": len(s_equal - joint),
+        "jointly_realizable_bad_pairs": len(bad_joint),
         "minimal_counterexample_word": minimal_word,
     }
 
@@ -209,6 +245,24 @@ def run():
     out["positive_finite_state_closure"] = {
         "verdict": r6, "carrier_values": 2, "physical_states": 6,
         "meaning": "S is strictly smaller than full state (2 values vs 6 states) yet EXACTLY sufficient for ALL finite words of inc2 and reset0 — certified by greatest-fixpoint convergence, not sampled words",
+    }
+
+    # 7. Positive witness: carrier representations diverge after intervention but observations stay equal forever.
+    states7 = [0, 1, 2, 3]
+    trans7 = {"step": {0: 2, 1: 3, 2: 2, 3: 3}}
+    S7 = {0: 0, 1: 0, 2: 2, 3: 3}
+    O7 = {x: 0 for x in states7}
+    r7 = exact_sufficiency(states7, [0, 1], trans7, lambda x: S7[x], lambda x: O7[x])
+    b7 = bounded_word_test(trans7, [0, 1], lambda x: S7[x], lambda x: O7[x], max_len=8)
+    assert S7[trans7["step"][0]] != S7[trans7["step"][1]], "carrier values must diverge after the intervention"
+    assert r7["sufficient_all_words"] and r7["sufficient_jointly_realizable_pairs"] and b7["bounded_test_passed"]
+    out["diverging_carrier_equivalent_observations"] = {
+        "verdict": r7,
+        "bounded_sanity_len8": b7,
+        "carrier_after_step_pair": [S7[2], S7[3]],
+        "carrier_diverges_after_step": True,
+        "observations_equal_for_all_words": True,
+        "meaning": "S(0)=S(1)=0 initially, but step maps to states 2 and 3 with S(2)=2 != S(3)=3; O is constant 0, so the S-unrestricted greatest observational equivalence contains (2,3) and the carrier is sufficient",
     }
     return out
 

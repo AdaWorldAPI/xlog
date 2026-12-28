@@ -54,7 +54,7 @@
     ]
   },
   "demand_makes_maintenance_more_expensive": {
-    "accounting": "Identical instrumented primitive counts for all five strategies; ZERO fixed probe credits on either side. Persistent derived positions (popcount) measured separately from operation counts; memory sensitivity shown only with explicitly declared weights 0 and 0.05. All query answers asserted equal to independent set-based BFS reference.",
+    "accounting": "Identical instrumented primitive counts for all five strategies; ZERO fixed probe credits and no fractional popcount charges. On demand change, removed positions are counted ONCE in invalidation_ops for every strategy; demand_change_ops counts executed rebuild steps/probe-write iterations (on demand change, hybrid runs an explicit loop probing V_cache at every demanded position once, and union view runs its closure rebuild plus view materialization; neither adds fractional popcount terms). Persistent derived positions (popcount) measured separately from operation counts; memory sensitivity shown only with explicitly declared weights 0 and 0.05. All query answers asserted equal to independent set-based BFS reference.",
     "universal_thresholds_withdrawn": "CR-074 accepted: earlier 19x-as-demand-restriction and mu < k/(k+1) universal claims withdrawn. One maintained view over union of demands avoids duplicate view maintenance; independent restricted views duplicate propagation work and resident positions.",
     "strategies_compared": [
       "unrestricted_maintained",
@@ -228,11 +228,11 @@
           "maintenance_ops": 70651,
           "lookup_ops": 3840,
           "invalidation_ops": 1618,
-          "demand_change_ops": 8300,
-          "non_memory_ops_total": 91712,
+          "demand_change_ops": 7200,
+          "non_memory_ops_total": 90612,
           "mean_resident_derived_positions": 7306.5,
-          "score_at_mem_weight_0": 91712,
-          "score_at_mem_weight_0.05": 92077.3
+          "score_at_mem_weight_0": 90612,
+          "score_at_mem_weight_0.05": 90977.3
         }
       },
       "changing_demands_every_3_sparse_queries": {
@@ -285,11 +285,11 @@
           "maintenance_ops": 70648,
           "lookup_ops": 320,
           "invalidation_ops": 781,
-          "demand_change_ops": 4228,
-          "non_memory_ops_total": 83280,
+          "demand_change_ops": 4320,
+          "non_memory_ops_total": 83372,
           "mean_resident_derived_positions": 7310.67,
-          "score_at_mem_weight_0": 83280,
-          "score_at_mem_weight_0.05": 83645.5
+          "score_at_mem_weight_0": 83372,
+          "score_at_mem_weight_0.05": 83737.5
         }
       }
     },

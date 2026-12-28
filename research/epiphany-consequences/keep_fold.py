@@ -50,32 +50,63 @@ def keep_vs_fold(*, C_build, N_items, bytes_per_item, lam_change, C_maint_per_ch
         "lookup_compute_per_time": fold_recurring, "marginal_resident_bytes": 0, "memory_holding_per_time": 0.0,
     }
 
-    # Physical feasibility under memory budget: optional cross-query retention is INFEASIBLE only when
-    # evaluation cannot run within budget without cross-query state (i.e. replayable_from_inputs False AND transient state itself exceeds B_budget).
-    transient_bytes = N_items * bytes_per_item  # evaluation always touches working state of this order at once in this model
+    # Physical feasibility under memory budget and semantic availability of inputs/replay.
+    # cross_query_keep_feasible requires cross-query state to fit budget.
     cross_query_keep_feasible = B_res <= B_budget
-    # State mandatory across queries for streaming consumer ONLY if inputs discarded and no replay/checkpoint allowed:
+    # Cross-query retention is mandatory for a stream consumer when inputs are discarded
+    # and replay from retained inputs is unavailable.
     cross_query_retention_mandatory = (not replayable_from_inputs) and (not inputs_retained)
 
-    # Break-even q* for keep vs replay (or fold when not replayable): C_keep_fixed_per_time = Q-dependent only in lookup.
+    # Recomputation alternatives are semantically available ONLY when their input evidence exists:
+    # - replay_from_inputs needs replayable_from_inputs AND retained inputs (input log present);
+    # - fold_from_base recomputes from current base, which requires retained/re-readable inputs
+    #   (not available when inputs are discarded and no replay source is retained).
+    replay_available = bool(replayable_from_inputs and inputs_retained)
+    fold_available = bool(inputs_retained or replayable_from_inputs)
+    replay["available"] = replay_available
+    fold["available"] = fold_available
+
+    # Gate selectable alternatives on semantic availability AND memory feasibility BEFORE comparing costs.
+    selectable = []
+    if cross_query_keep_feasible:
+        selectable.append(("keep_cross_query", keep_recurring))
+    if replay_available:
+        selectable.append(("replay_from_inputs", replay_recurring))
+    if fold_available:
+        selectable.append(("fold_from_base", fold_recurring))
+    if selectable:
+        best_choice = min(selectable, key=lambda kv: kv[1])[0]
+        overall_feasible = True
+    else:
+        best_choice = "infeasible_no_available_strategy_within_budget"
+        overall_feasible = False
+
+    # If cross-query retention is mandatory, recomputation choices must never be selected.
+    if cross_query_retention_mandatory:
+        if cross_query_keep_feasible:
+            best_choice = "keep_cross_query"
+            overall_feasible = True
+        else:
+            best_choice = "infeasible_mandatory_retention_exceeds_memory_budget"
+            overall_feasible = False
+
     C_keep_other = keep["maintenance_per_time"] + keep["invalidation_per_time"] + keep["context_rebuild_rebase_per_time"] + keep["memory_holding_per_time"]
-    alt_c = c_replay_query if replayable_from_inputs else c_fold_query
+    alt_c = c_replay_query if replay_available else c_fold_query
     q_star = (lam_change * (C_maint_per_change + C_invalidate_per_change) + lam_ctx * C_rebuild_ctx + mem_cost_per_byte_time * B_res) / (lam_change * (alt_c - c_read_maint)) if alt_c > c_read_maint and lam_change > 0 else float("inf")
 
     return {
         "keep": {**keep, "recurring_total_per_time": keep_recurring, "feasible_under_memory_budget": cross_query_keep_feasible},
-        "replay_from_inputs": {**replay, "recurring_total_per_time": replay_recurring, "available": replayable_from_inputs},
-        "fold_from_base": {**fold, "recurring_total_per_time": fold_recurring},
+        "replay_from_inputs": {**replay, "recurring_total_per_time": replay_recurring, "available": replay_available},
+        "fold_from_base": {**fold, "recurring_total_per_time": fold_recurring, "available": fold_available},
+        "selectable_alternatives": [name for name, _ in selectable],
         "cross_query_retention": {
             "classification": "mandatory_for_stream_consumer" if cross_query_retention_mandatory else "optional_economic_choice",
             "reason": "inputs discarded and state not replayable -> must carry state across evaluations or discard input stream" if cross_query_retention_mandatory else "retained inputs allow replay -> cross-query retention is optional and compared by cost",
         },
-        "cheapest_profitability_choice": (
-            "keep_cross_query" if (cross_query_keep_feasible and keep_recurring < (replay_recurring if replayable_from_inputs else fold_recurring))
-            else ("replay_from_inputs" if replayable_from_inputs and replay_recurring <= fold_recurring else "fold_from_base_or_replay")
-        ),
+        "overall_feasible_within_budget": overall_feasible,
+        "cheapest_profitability_choice": best_choice,
         "q_star_keep_vs_best_recompute": q_star,
-        "note": "construction is a one-time cost (amortizes over horizon H: add C_build/H per unit time); profitability failure is NOT semantic insufficiency, and budget infeasibility is NOT profitability failure",
+        "note": "construction is a one-time cost (amortizes over horizon H: add C_build/H per unit time); profitability failure is NOT semantic insufficiency, and budget infeasibility is NOT profitability failure; unavailable recomputation is never selected",
     }
 
 
@@ -115,6 +146,10 @@ def run():
     # 2. Discarded inputs -> cross-query state mandatory even though expensive
     r_disc = keep_vs_fold(**{**common, "replayable_from_inputs": False, "inputs_retained": False}, q_per_change=0.2)
     assert r_disc["cross_query_retention"]["classification"] == "mandatory_for_stream_consumer"
+    assert r_disc["cheapest_profitability_choice"] == "keep_cross_query" and r_disc["overall_feasible_within_budget"]
+    r_disc_tight = keep_vs_fold(**{**common, "replayable_from_inputs": False, "inputs_retained": False, "B_budget": 100}, q_per_change=0.2)
+    assert r_disc_tight["cheapest_profitability_choice"] == "infeasible_mandatory_retention_exceeds_memory_budget"
+    assert not r_disc_tight["overall_feasible_within_budget"]
     out["discarded_inputs_mandatory_state"] = r_disc
 
     # 3. Memory budget binds separately from profitability: keeping looks cheap at high q but exceeds budget
@@ -122,6 +157,8 @@ def run():
     assert not r_mem["keep"]["feasible_under_memory_budget"] and r_mem["keep"]["recurring_total_per_time"] < r_mem["replay_from_inputs"]["recurring_total_per_time"]
     out["memory_budget_vs_profitability"] = {
         "B_res": 8000, "B_budget": 1000, "keep_cheaper_on_recurring_cost": True, "keep_feasible_under_budget": False,
+        "selected_feasible_alternative": r_mem["cheapest_profitability_choice"],
+        "discarded_inputs_tight_budget_choice": r_disc_tight["cheapest_profitability_choice"],
         "lesson": "economic profitability and physical memory feasibility are independent predicates",
     }
 

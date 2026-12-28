@@ -34,20 +34,31 @@ def envelope_series(gains, epsilons, e0=0.0):
     return e, trace
 
 
+def _safe_envelope(L, eps, n, e0):
+    try:
+        return envelope_constant(L, eps, n, e0)
+    except OverflowError:
+        return float("inf")
+
+
 def max_chain_for_budget(L, eps, eps_total, e0=0.0):
     """Largest integer n >= 0 with envelope_constant(L, eps, n, e0) <= eps_total.
-    Exact arithmetic test with bisection + check (never linear floor guess when L != 1).
+    Returns 10**9 sentinel for non-growing envelopes (unbounded chain within budget),
+    -1 if even initial error exceeds budget. Handles zero-error amplification
+    (eps == 0, e0 == 0 with L > 1) without ever evaluating L ** n.
     """
-    if envelope_constant(L, eps, 0, e0) > eps_total:
+    if e0 == 0 and eps == 0:
+        return 10**9  # exact zero envelope stays zero for every gain L and every n
+    if _safe_envelope(L, eps, 0, e0) > eps_total:
         return -1  # even initial anchor error exceeds budget -> refuse
     if eps == 0 and L <= 1.0:
-        return 10**9  # effectively unbounded under non-growing envelope
+        return 10**9  # non-growing envelope from an initial error already within budget
     lo, hi = 0, 1
-    while envelope_constant(L, eps, hi, e0) <= eps_total and hi < 10**7:
-        lo, hi = hi, hi * 2
+    while hi < 10**7 and _safe_envelope(L, eps, hi, e0) <= eps_total:
+        lo, hi = hi, min(hi * 2, 10**7)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if envelope_constant(L, eps, mid, e0) <= eps_total:
+        if _safe_envelope(L, eps, mid, e0) <= eps_total:
             lo = mid
         else:
             hi = mid - 1
@@ -153,6 +164,9 @@ def run():
     assert naive_linear_bound == 5 and e5_frac > br and e4_frac <= br
     naive_floor = int(naive_linear_bound)
     exact_n = max_chain_for_budget(1.1, 0.4, 2.0, 0.0)
+    zero_err_amp_chain = max_chain_for_budget(2.0, 0.0, 1.0, 0.0)
+    assert zero_err_amp_chain == 10**9
+    assert max_chain_for_budget(2.0, 0.0, 1.0, 0.5) == 1  # E(0)=0.5, E(1)=1.0, E(2)=2.0
     e_at_5 = float(e5_frac)
     e_at_exact = float(e4_frac)
     assert exact_n == 4 and e_at_5 > 2.0 and e_at_exact <= 2.0
@@ -161,7 +175,7 @@ def run():
     assert n_with_e0 < exact_n
     out["cr074_gain_counterexample"] = {
         "naive_floor_steps": naive_floor, "naive_envelope_at_n5": e_at_5, "exact_rational_envelope_at_n5_numerator_denominator": [str(e5_frac.numerator), str(e5_frac.denominator)], "note_on_float_floor": "exact rational 2/0.4 floor = 5; binary float 2.0//0.4 evaluates to 4 due to rounding",
-        "budget": 2.0, "exact_max_safe_steps_e0_0": exact_n, "envelope_at_exact_n": e_at_exact,
+        "budget": 2.0, "exact_max_safe_steps_e0_0": exact_n, "zero_error_amplification_max_chain_sentinel": zero_err_amp_chain, "envelope_at_exact_n": e_at_exact,
         "e0_1.2_max_safe_steps": n_with_e0,
     }
 

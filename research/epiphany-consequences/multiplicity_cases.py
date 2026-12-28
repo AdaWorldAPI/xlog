@@ -321,12 +321,24 @@ def demand_cost_counterexample():
                     ud_prev = 0
                     for D in cones_cur:
                         ud_prev |= D
-                    added_bits = (persistent["V_cache"] & ud) & ~persistent["U"]
-                    removed_bits = persistent["U"] & ~ud
-                    # cost: scan/probe positions in V_cache across union delta and write new U positions
-                    c["demand_change_ops"] += (ud ^ ud_prev).bit_count() + added_bits.bit_count() + removed_bits.bit_count() + persistent["U"].bit_count() // 4
-                    c["invalidation_ops"] += removed_bits.bit_count()
-                    persistent["U"] = persistent["V_cache"] & ud
+                    # Declared primitive loop: probe V_cache at every demanded position and materialize new U.
+                    # One loop iteration = one membership probe and at most one bit write; removals are counted once.
+                    old_u = persistent["U"]
+                    new_u = 0
+                    b_scan = ud
+                    probed = 0
+                    while b_scan:
+                        lb = b_scan & -b_scan
+                        p = lb.bit_length() - 1
+                        probed += 1
+                        if (persistent["V_cache"] >> p) & 1:
+                            new_u |= lb
+                        b_scan ^= lb
+                    assert new_u == (persistent["V_cache"] & ud)
+                    removed_count = (old_u & ~new_u).bit_count()
+                    c["demand_change_ops"] += probed
+                    c["invalidation_ops"] += removed_count
+                    persistent["U"] = new_u
                 assert persistent["V_cache"] == ref_V and persistent["U"] == (ref_V & ud)
             # probe_on_read: nothing persistent
 
@@ -383,7 +395,7 @@ def demand_cost_counterexample():
         for sc, r in scenarios.items()
     }
     return {
-        "accounting": "Identical instrumented primitive counts for all five strategies; ZERO fixed probe credits on either side. Persistent derived positions (popcount) measured separately from operation counts; memory sensitivity shown only with explicitly declared weights 0 and 0.05. All query answers asserted equal to independent set-based BFS reference.",
+        "accounting": "Identical instrumented primitive counts for all five strategies; ZERO fixed probe credits and no fractional popcount charges. On demand change, removed positions are counted ONCE in invalidation_ops for every strategy; demand_change_ops counts executed rebuild steps/probe-write iterations (on demand change, hybrid runs an explicit loop probing V_cache at every demanded position once, and union view runs its closure rebuild plus view materialization; neither adds fractional popcount terms). Persistent derived positions (popcount) measured separately from operation counts; memory sensitivity shown only with explicitly declared weights 0 and 0.05. All query answers asserted equal to independent set-based BFS reference.",
         "universal_thresholds_withdrawn": "CR-074 accepted: earlier 19x-as-demand-restriction and mu < k/(k+1) universal claims withdrawn. One maintained view over union of demands avoids duplicate view maintenance; independent restricted views duplicate propagation work and resident positions.",
         "strategies_compared": STRATEGIES,
         "workloads": scenarios,

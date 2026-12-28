@@ -39,6 +39,7 @@
     "note_on_float_floor": "exact rational 2/0.4 floor = 5; binary float 2.0//0.4 evaluates to 4 due to rounding",
     "budget": 2.0,
     "exact_max_safe_steps_e0_0": 4,
+    "zero_error_amplification_max_chain_sentinel": 1000000000,
     "envelope_at_exact_n": 1.8564,
     "e0_1.2_max_safe_steps": 1
   },

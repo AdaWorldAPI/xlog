@@ -9,7 +9,7 @@ import json
 from keep_fold import keep_vs_fold
 from numerical_admission import max_chain_for_budget
 
-# HELIX-ELIM-01 / CR-018 elimination classes
+# Representation-elimination classes (elimination by native representation, traversal, or summary reuse)
 REP_NATIVE = "representation-native"
 ADDR_TRAVERSAL = "address-space traversal"
 SUFF_STAT = "sufficient-statistic reuse"
