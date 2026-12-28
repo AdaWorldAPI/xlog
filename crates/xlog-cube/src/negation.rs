@@ -37,6 +37,47 @@ pub(crate) enum Negated {
     Pair(u32),
 }
 
+/// Prepared negated atoms kept in preparation order.
+///
+/// [`key`] is a whole AST's Debug text plus its diagonal flag, not a relation
+/// label: two expressions over one relation with different constants (e.g.
+/// `not n(X, 5)` and `not n(X, 7)`) name different prepared sets, so a
+/// relation-label `Lane` would conflate them, and interning AST strings into
+/// synthetic ordinals would add a parallel indexing substrate. Entries are
+/// matched by exact `(text, diagonal)` equality in a linear scan — never a
+/// sorted-list key search — and allocation grows with the number of entries,
+/// never with a key-derived value. Lookup returns `None` when unprepared,
+/// exactly as a map miss; `insert` replaces an existing equal key.
+#[derive(Default)]
+pub(crate) struct NegatedCache {
+    entries: Vec<(String, bool, Negated)>,
+}
+
+impl NegatedCache {
+    pub(crate) fn get(&self, name: &(String, bool)) -> Option<&Negated> {
+        self.entries
+            .iter()
+            .find(|(k, d, _)| k == &name.0 && *d == name.1)
+            .map(|(_, _, v)| v)
+    }
+
+    pub(crate) fn contains_key(&self, name: &(String, bool)) -> bool {
+        self.get(name).is_some()
+    }
+
+    pub(crate) fn insert(&mut self, name: (String, bool), value: Negated) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|(k, d, _)| *k == name.0 && *d == name.1)
+        {
+            *entry = (name.0, name.1, value);
+        } else {
+            self.entries.push((name.0, name.1, value));
+        }
+    }
+}
+
 /// `vars` of a body must not be a row of the pair relation `rel`.
 #[derive(Clone, Copy)]
 pub(crate) struct Without {
@@ -253,4 +294,54 @@ fn relation(store: &Store, rel: u32, flipped: bool) -> Result<PairAnswer, Refusa
         .cube
         .body_pair(&store.table, &[Atom { rel, vars }], 2, &[], [0, 1])
         .map_err(Refusal::CubeBody)
+}
+
+#[cfg(test)]
+mod negated_cache_tests {
+    use super::{Negated, NegatedCache};
+
+    fn pair_id(n: Option<&Negated>) -> Option<u32> {
+        match n {
+            Some(Negated::Pair(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn negated_cache_miss_replace_growth_and_diagonal_sentinels() {
+        let mut cache = NegatedCache::default();
+        let k = ("Scan rel=1 cols=[0,1]".to_string(), false);
+        assert!(cache.get(&k).is_none() && !cache.contains_key(&k));
+        cache.insert(k.clone(), Negated::Pair(11));
+        assert_eq!(pair_id(cache.get(&k)), Some(11));
+        let diagonal = ("Scan rel=1 cols=[0,1]".to_string(), true);
+        assert!(
+            cache.get(&diagonal).is_none(),
+            "diagonal bool is part of identity"
+        );
+        cache.insert(diagonal.clone(), Negated::Pair(22));
+        assert_eq!(pair_id(cache.get(&k)), Some(11));
+        assert_eq!(pair_id(cache.get(&diagonal)), Some(22));
+        cache.insert(k.clone(), Negated::Pair(33));
+        assert_eq!(
+            pair_id(cache.get(&k)),
+            Some(33),
+            "insert overwrites like a map"
+        );
+
+        // Long shared prefixes, similar keys and wide value spread: exact match, dynamic growth.
+        for i in 0..4096u32 {
+            cache.insert(
+                (format!("AST_{i:05}_{}", "x".repeat(64)), i % 2 == 0),
+                Negated::Pair(i + 1000),
+            );
+        }
+        for i in 0..4096u32 {
+            let key = (format!("AST_{i:05}_{}", "x".repeat(64)), i % 2 == 0);
+            assert_eq!(pair_id(cache.get(&key)), Some(i + 1000));
+        }
+        assert!(cache
+            .get(&(format!("AST_{}", "x".repeat(64)), false))
+            .is_none());
+    }
 }
