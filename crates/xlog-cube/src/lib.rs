@@ -201,9 +201,11 @@ pub struct Report {
     /// added to the cube as relations. Their rows are downloaded unless the
     /// caller set a demand that excludes them; see `undecoded`.
     pub recipes: Vec<String>,
-    /// Recipe heads outside the caller's demand ([`CubeExecutor::demand`])
-    /// whose rows were never built: their rules ran only as recipes inside
-    /// their readers. [`CubeExecutor::relation`] answers `None` for them.
+    /// Heads outside the caller's demand ([`CubeExecutor::demand`]) whose
+    /// rows were never built: recipe heads ran only as recipes inside their
+    /// readers, and continued binary members ran as presence planes without
+    /// a reader outside their component needing their rows.
+    /// [`CubeExecutor::relation`] answers `None` for them.
     pub undecoded: Vec<String>,
     /// Recursive SCCs whose state stayed presence between rounds (the
     /// `continuation` module), by their binary members: no round decoded a
@@ -1438,7 +1440,6 @@ impl CubeExecutor {
             None => Labels::default(),
             Some(d) => sccs
                 .iter()
-                .filter(|scc| !scc.recursive)
                 .flat_map(|scc| scc.rules.iter().map(|(h, _)| *h))
                 .filter(|&h| !d.has(h) && self.given(h).pairs.is_none())
                 .collect(),
@@ -1578,7 +1579,45 @@ impl CubeExecutor {
                     match self.continuation(&store, &current, scc, &put) {
                         Some(c) => {
                             continued.extend(c.members());
-                            self.run_continuation(&mut store, &current, &c, &put, &mut rounds)
+                            // A continued member outside the demand needs no
+                            // host rows unless a rule outside its component
+                            // reads it as a relation or the host seeded it.
+                            let mut read_outside = Labels::default();
+                            if !undemanded.is_empty() {
+                                for rule in plan.rules_by_scc.iter().flatten() {
+                                    if !self
+                                        .vocab
+                                        .index_of(&rule.head)
+                                        .is_some_and(|hl| scc.members.has(hl))
+                                    {
+                                        rule.body.visit_referenced_relations(&mut |rel| {
+                                            if let Ok(l) = self.label(rel) {
+                                                read_outside.put(l);
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                            let skip: Labels = c
+                                .members()
+                                .filter(|&m| {
+                                    undemanded.has(m) && !put.has(m) && !read_outside.has(m)
+                                })
+                                .collect();
+                            let outcome = self.run_continuation(
+                                &mut store,
+                                &current,
+                                &c,
+                                &put,
+                                &skip,
+                                &mut rounds,
+                            );
+                            if outcome.is_ok() {
+                                for m in skip.iter() {
+                                    undecoded.put(m);
+                                }
+                            }
+                            outcome
                         }
                         None => self.recursive_scc(&mut store, &current, scc, &put, &mut rounds),
                     }
