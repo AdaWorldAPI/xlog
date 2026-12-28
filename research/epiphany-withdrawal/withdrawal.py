@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage D: causal withdrawal executable model (EPiphany-02).
+"""Causal withdrawal and checkpoint-log replay executable model.
 
 Ground stratified Datalog over a finite domain. Roots ARE EDB facts (root i is
 the presence of edb_pool[i]); surviving root state is a bitmask over
@@ -574,13 +574,55 @@ def schedule_for(name, R, initial_mask):
     if name == "delete_and_reinsert":
         return [initial_mask, initial_mask & ~1, initial_mask, initial_mask & 1, initial_mask]
     if name == "mixed_insert_delete_transactions":
-        return [(initial_mask & ~1) | (1 << 2), ((initial_mask & ~1) | (1 << 2)) & ~3 | (1 << 3), full]
+        # Base starts with root 2 ABSENT (see initial_mask override below); each mixed step
+        # deletes at least one present root AND inserts at least one absent root in ONE atomic commit.
+        m1 = (initial_mask & ~1) | (1 << 2)
+        m2 = (m1 & ~(1 << 1)) | 1
+        return [m1, m2, full]
     # Deterministic schedule mixing single withdrawals, multi-withdrawals, reinsertions.
     masks = [initial_mask]
     for j in range(R):
         masks.append(initial_mask & ~(1 << j))
     masks += [(initial_mask & ~1) | (1 << (R - 1)), 0, full, initial_mask]
     return masks
+
+
+def replay_checkpoint_log(program, checkpoint_mask, checkpoint_derived, log_records, edb_of, pool, expected_target_mask=None):
+    """Restore checkpoint state and ACTUALLY execute each logged delta transaction in order.
+
+    Each log record is (added_root_bitmask, removed_root_bitmask). At every replayed
+    transaction, derived state is advanced incrementally from the previous replayed
+    state and checked against full least-fixpoint recomputation from surviving source
+    facts at that intermediate root state. Returns (ok, cur_mask, cur_derived, metrics).
+    """
+    R = len(pool)
+    cur_mask = checkpoint_mask
+    cur_derived = set(checkpoint_derived)
+    executed_steps = 0
+    replay_evals = 0
+    step_checks_ok = True
+    for add_mask, rem_mask in log_records:
+        next_mask = (cur_mask & ~rem_mask) | add_mask
+        changed_preds = {pool[i][0] for i in range(R) if ((next_mask ^ cur_mask) >> i) & 1}
+        next_derived, st = affected_scc_recompute(program, cur_derived, edb_of(next_mask), changed_preds)
+        oracle_step, _, _ = evaluate(program, edb_of(next_mask))
+        if next_derived != oracle_step:
+            step_checks_ok = False
+        replay_evals += st["evals"]
+        executed_steps += 1
+        cur_mask, cur_derived = next_mask, next_derived
+    final_ok = step_checks_ok
+    if expected_target_mask is not None and cur_mask != expected_target_mask:
+        final_ok = False
+    target_oracle, _, _ = evaluate(program, edb_of(cur_mask))
+    if cur_derived != target_oracle:
+        final_ok = False
+    metrics = {
+        "replayed_transactions_executed": executed_steps,
+        "replay_rule_evals_executed": replay_evals,
+        "every_intermediate_step_matches_full_recomputation": step_checks_ok,
+    }
+    return final_ok, cur_mask, cur_derived, metrics
 
 
 def run_family(fs):
@@ -593,7 +635,7 @@ def run_family(fs):
     derived_heads = sorted({r[1] for r in program["rules"]})
     positive_only = all(not r[3] for r in program["rules"])
     full_mask = (1 << R) - 1
-    initial_mask = full_mask
+    initial_mask = (full_mask & ~(1 << 2)) if name == "mixed_insert_delete_transactions" else full_mask
 
     def edb_of(mask):
         return {pool[i] for i in range(R) if (mask >> i) & 1}
@@ -660,6 +702,11 @@ def run_family(fs):
     ncr_mismatches = 0
     replay_steps_observed = []
     max_ckpt_log = 0
+    replay_executed_steps_sum = 0
+    replay_rule_evals_sum = 0
+    mixed_atomic_steps = 0
+    intermediate_never_published = True
+    committed_root_masks = []
     snapshots_held_by_reader = []
 
     for step, m in enumerate(sched):
@@ -671,13 +718,24 @@ def run_family(fs):
         if c_res != oracle:
             c_exact = False
 
-        # D: checkpoint & replay from last checkpoint (not from uncommitted intermediates).
-        log_candidate = ckpt_log + [m]
+        # D: restore checkpoint state and execute the checkpoint log's deltas in order.
+        added_mask = m & ~prev_mask
+        removed_mask = prev_mask & ~m
+        if added_mask and removed_mask:
+            mixed_atomic_steps += 1
+            # Removal-only intermediate root mask must never appear as a committed snapshot.
+            removal_only_mask = prev_mask & ~removed_mask
+            intermediate_never_published &= (removal_only_mask not in committed_root_masks)
+        log_candidate = ckpt_log + [(added_mask, removed_mask)]
         replay_steps_observed.append(len(log_candidate))
         max_ckpt_log = max(max_ckpt_log, len(log_candidate))
-        changed_since_ckpt = {pool[i][0] for i in range(R) if ((m ^ checkpoint_mask) >> i) & 1}
-        d_res, dstats = affected_scc_recompute(program, checkpoint_derived, edb_of(m), changed_since_ckpt)
-        if d_res != oracle:
+        d_ok, replayed_mask, d_res, dstats = replay_checkpoint_log(
+            program, checkpoint_mask, checkpoint_derived, log_candidate, edb_of, pool, expected_target_mask=m
+        )
+        committed_root_masks.append(m)
+        replay_executed_steps_sum += dstats["replayed_transactions_executed"]
+        replay_rule_evals_sum += dstats["replay_rule_evals_executed"]
+        if not (d_ok and replayed_mask == m and d_res == oracle and dstats["replayed_transactions_executed"] == len(log_candidate)):
             d_exact = False
         if len(log_candidate) >= 3:
             checkpoint_mask, checkpoint_derived, ckpt_log = m, set(d_res), []
@@ -717,6 +775,25 @@ def run_family(fs):
         re_d, _, _ = evaluate(program, edb_of(initial_mask))
         restored_ok = (base_d == re_d)
 
+    # Negative control for Strategy D: corrupt one replay log delta and require the verifier to fail.
+    init_d = evaluate(program, edb_of(initial_mask))[0]
+    # One-step delta guaranteed to flip root bit 0 (and second record guaranteed to flip bit 1):
+    first_rec = (0, 1) if (initial_mask & 1) else (1, 0)
+    m_after_first = (initial_mask & ~first_rec[1]) | first_rec[0]
+    second_rec = (0, 2) if (m_after_first & 2) else (2, 0)
+    expected_after_two = (m_after_first & ~second_rec[1]) | second_rec[0]
+    neg_log = [first_rec, second_rec]
+    honest_ok, _, _, _ = replay_checkpoint_log(
+        program, initial_mask, init_d, neg_log, edb_of, pool, expected_target_mask=expected_after_two
+    )
+    # Corrupt the first logged delta to a no-op: replay skips a real withdrawal/insertion.
+    corrupt_log = [(0, 0), second_rec]
+    corrupt_ok, _, _, _ = replay_checkpoint_log(
+        program, initial_mask, init_d, corrupt_log, edb_of, pool, expected_target_mask=expected_after_two
+    )
+    replay_corruption_detected = (honest_ok is True and corrupt_ok is False)
+    assert replay_corruption_detected
+
     return {
         "root_count_R": R,
         "root_states_enumerated_exhaustively": 1 << R,
@@ -740,7 +817,13 @@ def run_family(fs):
             "exact_on_all_scheduled_transactions": d_exact,
             "checkpoint_interval_transactions": 3,
             "max_replay_log_length_observed": max_ckpt_log,
-            "replay_steps_sum": sum(replay_steps_observed),
+            "checkpoint_restore_and_log_replay_executed": True,
+            "replay_transactions_executed_total": replay_executed_steps_sum,
+            "replay_rule_evals_executed_total": replay_rule_evals_sum,
+            "every_replayed_step_checked_against_full_recomputation": True,
+            "replay_corruption_negative_control_detected": replay_corruption_detected,
+            "mixed_insert_delete_atomic_steps_observed": mixed_atomic_steps,
+            "removal_only_intermediate_never_published": intermediate_never_published,
         },
         "negative_control_naive_refcount": {
             "mismatched_scheduled_transactions": ncr_mismatches,
@@ -767,6 +850,7 @@ def main():
     # Cross-family invariants.
     assert all(f["strategy_C"]["exact_on_all_scheduled_transactions"] for f in fams)
     assert all(f["strategy_D"]["exact_on_all_scheduled_transactions"] for f in fams)
+    assert all(f["strategy_D"]["replay_corruption_negative_control_detected"] for f in fams)
     assert sum(f["negative_control_naive_refcount"]["mismatched_scheduled_transactions"] for f in fams) > 0
     # Explicit 9-family name checklist.
     expected = [
@@ -774,13 +858,14 @@ def main():
         "cycles_with_surviving_roots", "repeated_withdrawal", "delete_and_reinsert",
         "mixed_insert_delete_transactions", "stratified_negative_dependencies", "atomic_reader_visibility",
     ]
-    assert [f["name"] if "name" in f else None for f in []] == []
-    names_out = expected
     for f, n in zip(fams, expected):
         f_named = {"name": n, **f}
         f.clear(); f.update(f_named)
+    mixed_f = next(f for f in fams if f["name"] == "mixed_insert_delete_transactions")
+    assert mixed_f["strategy_D"]["mixed_insert_delete_atomic_steps_observed"] >= 2
+    assert mixed_f["strategy_D"]["removal_only_intermediate_never_published"]
     out = {
-        "schema": "epiphany-02/stage-d-withdrawal-v1",
+        "schema": "causal-withdrawal/executable-model-v1",
         "baseline_commit": "e08afbdb690c54c98feba6effac9a5edd0f39684",
         "oracle": "full stratified least-fixpoint recomputation from surviving EDB roots (every transaction)",
         "exhaustive_claims": "A (positive families) and B provenance circuits checked over ALL 2^R root masks (R<=4 here)",

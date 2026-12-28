@@ -1,5 +1,5 @@
 {
-  "schema": "epiphany-02/stage-d-withdrawal-v1",
+  "schema": "causal-withdrawal/executable-model-v1",
   "baseline_commit": "e08afbdb690c54c98feba6effac9a5edd0f39684",
   "oracle": "full stratified least-fixpoint recomputation from surviving EDB roots (every transaction)",
   "exhaustive_claims": "A (positive families) and B provenance circuits checked over ALL 2^R root masks (R<=4 here)",
@@ -51,7 +51,13 @@
         "exact_on_all_scheduled_transactions": true,
         "checkpoint_interval_transactions": 3,
         "max_replay_log_length_observed": 3,
-        "replay_steps_sum": 15
+        "checkpoint_restore_and_log_replay_executed": true,
+        "replay_transactions_executed_total": 15,
+        "replay_rule_evals_executed_total": 126,
+        "every_replayed_step_checked_against_full_recomputation": true,
+        "replay_corruption_negative_control_detected": true,
+        "mixed_insert_delete_atomic_steps_observed": 3,
+        "removal_only_intermediate_never_published": true
       },
       "negative_control_naive_refcount": {
         "mismatched_scheduled_transactions": 3,
@@ -91,7 +97,13 @@
         "exact_on_all_scheduled_transactions": true,
         "checkpoint_interval_transactions": 3,
         "max_replay_log_length_observed": 3,
-        "replay_steps_sum": 15
+        "checkpoint_restore_and_log_replay_executed": true,
+        "replay_transactions_executed_total": 15,
+        "replay_rule_evals_executed_total": 372,
+        "every_replayed_step_checked_against_full_recomputation": true,
+        "replay_corruption_negative_control_detected": true,
+        "mixed_insert_delete_atomic_steps_observed": 3,
+        "removal_only_intermediate_never_published": true
       },
       "negative_control_naive_refcount": {
         "mismatched_scheduled_transactions": 3,
@@ -131,7 +143,13 @@
         "exact_on_all_scheduled_transactions": true,
         "checkpoint_interval_transactions": 3,
         "max_replay_log_length_observed": 3,
-        "replay_steps_sum": 13
+        "checkpoint_restore_and_log_replay_executed": true,
+        "replay_transactions_executed_total": 13,
+        "replay_rule_evals_executed_total": 176,
+        "every_replayed_step_checked_against_full_recomputation": true,
+        "replay_corruption_negative_control_detected": true,
+        "mixed_insert_delete_atomic_steps_observed": 2,
+        "removal_only_intermediate_never_published": true
       },
       "negative_control_naive_refcount": {
         "mismatched_scheduled_transactions": 2,
@@ -171,7 +189,13 @@
         "exact_on_all_scheduled_transactions": true,
         "checkpoint_interval_transactions": 3,
         "max_replay_log_length_observed": 3,
-        "replay_steps_sum": 18
+        "checkpoint_restore_and_log_replay_executed": true,
+        "replay_transactions_executed_total": 18,
+        "replay_rule_evals_executed_total": 900,
+        "every_replayed_step_checked_against_full_recomputation": true,
+        "replay_corruption_negative_control_detected": true,
+        "mixed_insert_delete_atomic_steps_observed": 4,
+        "removal_only_intermediate_never_published": true
       },
       "negative_control_naive_refcount": {
         "mismatched_scheduled_transactions": 6,
@@ -211,7 +235,13 @@
         "exact_on_all_scheduled_transactions": true,
         "checkpoint_interval_transactions": 3,
         "max_replay_log_length_observed": 3,
-        "replay_steps_sum": 13
+        "checkpoint_restore_and_log_replay_executed": true,
+        "replay_transactions_executed_total": 13,
+        "replay_rule_evals_executed_total": 24,
+        "every_replayed_step_checked_against_full_recomputation": true,
+        "replay_corruption_negative_control_detected": true,
+        "mixed_insert_delete_atomic_steps_observed": 0,
+        "removal_only_intermediate_never_published": true
       },
       "negative_control_naive_refcount": {
         "mismatched_scheduled_transactions": 0,
@@ -251,7 +281,13 @@
         "exact_on_all_scheduled_transactions": true,
         "checkpoint_interval_transactions": 3,
         "max_replay_log_length_observed": 3,
-        "replay_steps_sum": 9
+        "checkpoint_restore_and_log_replay_executed": true,
+        "replay_transactions_executed_total": 9,
+        "replay_rule_evals_executed_total": 48,
+        "every_replayed_step_checked_against_full_recomputation": true,
+        "replay_corruption_negative_control_detected": true,
+        "mixed_insert_delete_atomic_steps_observed": 0,
+        "removal_only_intermediate_never_published": true
       },
       "negative_control_naive_refcount": {
         "mismatched_scheduled_transactions": 4,
@@ -291,7 +327,13 @@
         "exact_on_all_scheduled_transactions": true,
         "checkpoint_interval_transactions": 3,
         "max_replay_log_length_observed": 3,
-        "replay_steps_sum": 6
+        "checkpoint_restore_and_log_replay_executed": true,
+        "replay_transactions_executed_total": 6,
+        "replay_rule_evals_executed_total": 72,
+        "every_replayed_step_checked_against_full_recomputation": true,
+        "replay_corruption_negative_control_detected": true,
+        "mixed_insert_delete_atomic_steps_observed": 2,
+        "removal_only_intermediate_never_published": true
       },
       "negative_control_naive_refcount": {
         "mismatched_scheduled_transactions": 1,
@@ -333,7 +375,13 @@
         "exact_on_all_scheduled_transactions": true,
         "checkpoint_interval_transactions": 3,
         "max_replay_log_length_observed": 3,
-        "replay_steps_sum": 18
+        "checkpoint_restore_and_log_replay_executed": true,
+        "replay_transactions_executed_total": 18,
+        "replay_rule_evals_executed_total": 78,
+        "every_replayed_step_checked_against_full_recomputation": true,
+        "replay_corruption_negative_control_detected": true,
+        "mixed_insert_delete_atomic_steps_observed": 4,
+        "removal_only_intermediate_never_published": true
       },
       "negative_control_naive_refcount": {
         "mismatched_scheduled_transactions": 5,
@@ -373,7 +421,13 @@
         "exact_on_all_scheduled_transactions": true,
         "checkpoint_interval_transactions": 3,
         "max_replay_log_length_observed": 3,
-        "replay_steps_sum": 15
+        "checkpoint_restore_and_log_replay_executed": true,
+        "replay_transactions_executed_total": 15,
+        "replay_rule_evals_executed_total": 126,
+        "every_replayed_step_checked_against_full_recomputation": true,
+        "replay_corruption_negative_control_detected": true,
+        "mixed_insert_delete_atomic_steps_observed": 3,
+        "removal_only_intermediate_never_published": true
       },
       "negative_control_naive_refcount": {
         "mismatched_scheduled_transactions": 3,
