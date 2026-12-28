@@ -2122,11 +2122,12 @@ fn bilinear_periodic(g: &[f64], x: f64, y: f64) -> f64 {
 /// Residual mean square R(x) = F_curr(x) - F_prev_backtraced over jointly observed
 /// pixels. Backtrace callback returns source position for target (x, y). Missing
 /// target or missing required source pixels (outside valid domain margin) are
-/// skipped — never zero-filled. Heap-free fold (scalar accumulators only).
+/// skipped — never zero-filled. Both the target pixel and all 4 previous-frame bilinear support corners must be observed in their respective masks. Heap-free fold (scalar accumulators only).
 fn masked_residual_mse<F: Fn(f64, f64) -> (f64, f64)>(
     curr: &[f64],
     prev: &[f64],
     observed: &[bool],
+    prev_observed: &[bool],
     backtrace: F,
     safe_interior: bool,
 ) -> GridStats {
@@ -2145,6 +2146,20 @@ fn masked_residual_mse<F: Fn(f64, f64) -> (f64, f64)>(
             // Require backtraced sample inside domain margin for bilinear boundary safety:
             if safe_interior
                 && (sx < 1.0 || sy < 1.0 || sx >= (NX - 1) as f64 || sy >= (NY - 1) as f64)
+            {
+                continue;
+            }
+            // Bilinear reads the 4 lattice corners around (sx, sy): all must be observed in prev.
+            let x0 = sx.floor() as i32;
+            let y0 = sy.floor() as i32;
+            let xi = x0.rem_euclid(NX as i32) as usize;
+            let xj = (x0 + 1).rem_euclid(NX as i32) as usize;
+            let yi = y0.rem_euclid(NY as i32) as usize;
+            let yj = (y0 + 1).rem_euclid(NY as i32) as usize;
+            if !(prev_observed[yi * NX + xi]
+                && prev_observed[yi * NX + xj]
+                && prev_observed[yj * NX + xi]
+                && prev_observed[yj * NX + xj])
             {
                 continue;
             }
@@ -2204,18 +2219,32 @@ fn motion_compensation_arms_frozen_thresholds_and_optical_falsifier() {
     let (prev, next) = translation_pair(u);
     let obs_all = vec![true; NX * NY];
     let t0_cold = Instant::now();
-    let arm1_euler = masked_residual_mse(&next, &prev, &obs_all, |x, y| (x, y), true);
+    let arm1_euler = masked_residual_mse(&next, &prev, &obs_all, &obs_all, |x, y| (x, y), true);
     let cold_ns = t0_cold.elapsed().as_nanos();
 
     // Arm 2: translating reference frame (one global motion vector = measured u):
-    let arm2_global = masked_residual_mse(&next, &prev, &obs_all, |x, y| (x - u.0, y - u.1), true);
+    let arm2_global = masked_residual_mse(
+        &next,
+        &prev,
+        &obs_all,
+        &obs_all,
+        |x, y| (x - u.0, y - u.1),
+        true,
+    );
     let ratio_trans = arm2_global.mse / arm1_euler.mse;
     assert!(
         ratio_trans < FROZEN_TRANS_RESID_RATIO_MAX,
         "frozen translation threshold: ratio {ratio_trans} vs {FROZEN_TRANS_RESID_RATIO_MAX}"
     );
     // Negative control: WRONG velocity (-u) makes compensation worse than stationary observation:
-    let wrong_u = masked_residual_mse(&next, &prev, &obs_all, |x, y| (x + u.0, y + u.1), true);
+    let wrong_u = masked_residual_mse(
+        &next,
+        &prev,
+        &obs_all,
+        &obs_all,
+        |x, y| (x + u.0, y + u.1),
+        true,
+    );
     assert!(wrong_u.mse > arm1_euler.mse, "wrong-sign motion vector increases residual (motion compensation is falsifiable by wrong u)");
 
     // Held-out 2-tick forecast vs frozen weather persistence baseline (F_hat = F_prev):
@@ -2270,13 +2299,15 @@ fn motion_compensation_arms_frozen_thresholds_and_optical_falsifier() {
         let by = -s_a * dx + c_a * dy + 16.0;
         wind_field(bx, by, 16.0, 16.0, 0.4)
     });
-    let euler_rot = masked_residual_mse(&next_v, &prev_v, &obs_all, |x, y| (x, y), true);
+    let euler_rot = masked_residual_mse(&next_v, &prev_v, &obs_all, &obs_all, |x, y| (x, y), true);
     // Arm 2 on vortex: global mean velocity of pure rotation is ZERO (mean v = 0!) -> global translation does nothing:
-    let trans_on_rot = masked_residual_mse(&next_v, &prev_v, &obs_all, |x, y| (x, y), true);
+    let trans_on_rot =
+        masked_residual_mse(&next_v, &prev_v, &obs_all, &obs_all, |x, y| (x, y), true);
     // Arm 3: translating and rotating frame using rigid backtrace map R(-alpha) around center:
     let rot_frame = masked_residual_mse(
         &next_v,
         &prev_v,
+        &obs_all,
         &obs_all,
         |x, y| {
             let dx = x - 16.0;
@@ -2312,10 +2343,12 @@ fn motion_compensation_arms_frozen_thresholds_and_optical_falsifier() {
         }
     });
     let global_mean_u = ((u_top.0 + u_bot.0) * 0.5, 0.0);
-    let shear_euler = masked_residual_mse(&next_s, &prev_s, &obs_all, |x, y| (x, y), true);
+    let shear_euler =
+        masked_residual_mse(&next_s, &prev_s, &obs_all, &obs_all, |x, y| (x, y), true);
     let shear_global_one_vec = masked_residual_mse(
         &next_s,
         &prev_s,
+        &obs_all,
         &obs_all,
         |x, y| (x - global_mean_u.0, y),
         true,
@@ -2323,6 +2356,7 @@ fn motion_compensation_arms_frozen_thresholds_and_optical_falsifier() {
     let shear_local_layered = masked_residual_mse(
         &next_s,
         &prev_s,
+        &obs_all,
         &obs_all,
         |x, y| {
             if y < 16.0 {
@@ -2355,25 +2389,62 @@ fn motion_compensation_arms_frozen_thresholds_and_optical_falsifier() {
     let mut obs_sparse = obs_all.clone();
     for y in 0..NY {
         for x in 0..NX {
-            if (x * 7 + y * 3) % 4 == 0 {
+            if (x * 73 + y * 151 + x * y * 17) % 6 == 0 {
                 poison_next[y * NX + x] = 1.0e12;
                 obs_sparse[y * NX + x] = false;
             }
         }
     }
-    let clean_masked_stat =
-        masked_residual_mse(&next, &prev, &obs_sparse, |x, y| (x - u.0, y - u.1), true);
+    let clean_masked_stat = masked_residual_mse(
+        &next,
+        &prev,
+        &obs_sparse,
+        &obs_sparse,
+        |x, y| (x - u.0, y - u.1),
+        true,
+    );
     let poison_masked_stat = masked_residual_mse(
         &poison_next,
         &prev,
+        &obs_sparse,
         &obs_sparse,
         |x, y| (x - u.0, y - u.1),
         true,
     );
     assert!(poison_masked_stat.pixels_evaluated < arm1_euler.pixels_evaluated);
     assert!(
+        clean_masked_stat.pixels_evaluated >= 64,
+        "non-vacuous jointly observed pixel count for source-mask regression: {} pixels (clean masked MSE {:.3e})",
+        clean_masked_stat.pixels_evaluated,
+        clean_masked_stat.mse
+    );
+    assert!(
         (poison_masked_stat.mse - clean_masked_stat.mse).abs() < 1e-12,
         "missing slots poisoned with 1e12 never leak into masked residual"
+    );
+    let mut poison_prev = prev.clone();
+    for i in 0..(NX * NY) {
+        if !obs_sparse[i] {
+            poison_prev[i] = 1.0e12;
+        }
+    }
+    let poison_prev_stat = masked_residual_mse(
+        &next,
+        &poison_prev,
+        &obs_sparse,
+        &obs_sparse,
+        |x, y| (x - u.0, y - u.1),
+        true,
+    );
+    assert_eq!(
+        poison_prev_stat.pixels_evaluated, clean_masked_stat.pixels_evaluated,
+        "identical jointly valid target set when source-frame missing slots are poisoned"
+    );
+    assert!(
+        (poison_prev_stat.mse - clean_masked_stat.mse).abs() < 1e-9,
+        "source-frame missing pixels and their bilinear support neighborhoods are excluded before reading poisoned prev values: clean {} vs poison_prev {}",
+        clean_masked_stat.mse,
+        poison_prev_stat.mse
     );
 
     // Skip-when-prediction-sufficient control (H.265 skip reference concept):
@@ -2407,7 +2478,8 @@ fn motion_compensation_arms_frozen_thresholds_and_optical_falsifier() {
     // Scenario 10 / intrinsic release: uniform brightness scale factor 0.7 decay with ZERO transport (physical u_true = (0,0)).
     // Motion compensation with u=0 IS perfect position tracking yet residual is large (intrinsic evolution, not advection):
     let scaled_next: Vec<f64> = prev.iter().map(|v| 0.7 * v).collect();
-    let intrinsic_resid = masked_residual_mse(&scaled_next, &prev, &obs_all, |x, y| (x, y), true);
+    let intrinsic_resid =
+        masked_residual_mse(&scaled_next, &prev, &obs_all, &obs_all, |x, y| (x, y), true);
     let skip_after_intrinsic = block_skip_frac(&scaled_next, &prev, &|x, y| (x, y));
     assert!(
         intrinsic_resid.rms > 5.0 * FROZEN_SKIP_RESID_RMS,
@@ -2451,12 +2523,19 @@ fn motion_compensation_arms_frozen_thresholds_and_optical_falsifier() {
     // Suppose an apparent feature moves at 4 cells/tick on grid while physical tracer transport u is (2,1):
     // optical pattern velocity (4,0) misestimated as transport velocity yields large residual vs true u.
     let optical_misassigned =
-        masked_residual_mse(&next, &prev, &obs_all, |x, y| (x - 4.0, y), true);
+        masked_residual_mse(&next, &prev, &obs_all, &obs_all, |x, y| (x - 4.0, y), true);
     assert!(optical_misassigned.mse > 10.0 * arm2_global.mse, "apparent optical feature velocity != physical transport velocity without independent validation");
 
     // Heap-free residual fold check and warm reference timing (21 runs median):
     reset_alloc();
-    let st_check = masked_residual_mse(&next, &prev, &obs_all, |x, y| (x - u.0, y - u.1), true);
+    let st_check = masked_residual_mse(
+        &next,
+        &prev,
+        &obs_all,
+        &obs_all,
+        |x, y| (x - u.0, y - u.1),
+        true,
+    );
     let (allocs, bytes) = get_alloc();
     assert_eq!(
         (allocs, bytes),
@@ -2467,7 +2546,14 @@ fn motion_compensation_arms_frozen_thresholds_and_optical_falsifier() {
     let mut warm = Vec::new();
     for _ in 0..21 {
         let t = Instant::now();
-        let s = masked_residual_mse(&next, &prev, &obs_all, |x, y| (x - u.0, y - u.1), true);
+        let s = masked_residual_mse(
+            &next,
+            &prev,
+            &obs_all,
+            &obs_all,
+            |x, y| (x - u.0, y - u.1),
+            true,
+        );
         warm.push((t.elapsed().as_nanos(), std::hint::black_box(s.mse)));
     }
     warm.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
@@ -2479,32 +2565,45 @@ fn motion_compensation_arms_frozen_thresholds_and_optical_falsifier() {
     };
     let (cpu_tier, build_profile) = measured_host_and_profile();
     println!(
-        "WIND_ARMS {{\"evidence\":\"MEASURED\",\"base_sha\":\"{BASE_SHA}\",\"eulerian_mse\":{:.5},\"arm2_translation_mse\":{:.5},\"trans_ratio\":{ratio_trans:.2e},\"frozen_trans_max\":{FROZEN_TRANS_RESID_RATIO_MAX},\"wrong_u_mse\":{:.4},\"rot_frame_mse\":{:.6},\"rot_vs_trans_ratio\":{ratio_rot_vs_trans:.2e},\"shear_global_mse\":{:.4},\"shear_local_mse\":{:.4},\"shear_local_vs_global\":{shear_ratio:.4},\"shear_motion_bytes_1_vs_2\":[{motion_bytes_1},{motion_bytes_2}],\"forecast_frozen_mse\":{frozen_forecast_mse:.4},\"forecast_advected_mse\":{advected_forecast_mse:.4},\"forecast_ratio\":{fc_ratio:.5},\"optical_wrong_velocity_angle_err_deg\":{ang_err_wrong_deg:.2},\"optical_wrong_u_mse\":{:.4},\"missing_evaluated_px\":{},\"intrinsic_residual_rms\":{:.4},\"skip_frac_pure_advect\":{skip_pure_advect:.3},\"skip_frac_intrinsic\":{skip_after_intrinsic:.3},\"heap_allocs_fold\":{allocs},\"scratch_stack_bytes_fold\":32,\"cold_single_ns\":{cold_ns},\"warm_median21_ns\":{warm_ns},\"build_profile\":\"{build_profile}\",\"cpu_tier\":\"{cpu_tier}\"}}",
-        arm1_euler.mse, arm2_global.mse, wrong_u.mse, rot_frame.mse, shear_global_one_vec.mse, shear_local_layered.mse, optical_misassigned.mse, clean_masked_stat.pixels_evaluated, intrinsic_resid.rms
+        "WIND_ARMS {{\"evidence\":\"MEASURED\",\"base_sha\":\"{BASE_SHA}\",\"eulerian_mse\":{:.5},\"arm2_translation_mse\":{:.5},\"trans_ratio\":{ratio_trans:.2e},\"frozen_trans_max\":{FROZEN_TRANS_RESID_RATIO_MAX},\"wrong_u_mse\":{:.4},\"rot_frame_mse\":{:.6},\"rot_vs_trans_ratio\":{ratio_rot_vs_trans:.2e},\"shear_global_mse\":{:.4},\"shear_local_mse\":{:.4},\"shear_local_vs_global\":{shear_ratio:.4},\"shear_motion_bytes_1_vs_2\":[{motion_bytes_1},{motion_bytes_2}],\"forecast_frozen_mse\":{frozen_forecast_mse:.4},\"forecast_advected_mse\":{advected_forecast_mse:.4},\"forecast_ratio\":{fc_ratio:.5},\"optical_wrong_velocity_angle_err_deg\":{ang_err_wrong_deg:.2},\"optical_wrong_u_mse\":{:.4},\"missing_evaluated_px\":{},\"source_poison_evaluated_px\":{},\"intrinsic_residual_rms\":{:.4},\"skip_frac_pure_advect\":{skip_pure_advect:.3},\"skip_frac_intrinsic\":{skip_after_intrinsic:.3},\"heap_allocs_fold\":{allocs},\"scratch_stack_bytes_fold\":32,\"cold_single_ns\":{cold_ns},\"warm_median21_ns\":{warm_ns},\"build_profile\":\"{build_profile}\",\"cpu_tier\":\"{cpu_tier}\"}}",
+        arm1_euler.mse, arm2_global.mse, wrong_u.mse, rot_frame.mse, shear_global_one_vec.mse, shear_local_layered.mse, optical_misassigned.mse, clean_masked_stat.pixels_evaluated, poison_prev_stat.pixels_evaluated, intrinsic_resid.rms
     );
 }
 
 fn real_corr_series(a: &[f64], b: &[f64], tau: i32) -> f64 {
-    // Unbiased inner window [20, len-20) shifted by tau keeps indices well inside both series:
+    // Unbiased interior window shifted by tau; mean-subtracted Pearson correlation (DC-free):
     let n = a.len().min(b.len()) as i32;
     let lo = 20i32.max(-tau + 20);
     let hi = (n - 20).min(n - 20 - tau);
-    let mut xy = 0.0f64;
-    let mut xx = 0.0f64;
-    let mut yy = 0.0f64;
-    let mut cnt = 0u32;
+    let mut n_c = 0u32;
+    for _ in lo..hi {
+        n_c += 1;
+    }
+    if n_c < 16 {
+        return 0.0;
+    }
+    let cnt = n_c as f64;
+    let mut sx = 0.0f64;
+    let mut sy = 0.0f64;
+    let mut sxx = 0.0f64;
+    let mut syy = 0.0f64;
+    let mut sxy = 0.0f64;
     for t in lo..hi {
         let u = a[t as usize];
         let v = b[(t + tau) as usize];
-        xy += u * v;
-        xx += u * u;
-        yy += v * v;
-        cnt += 1;
+        sx += u;
+        sy += v;
+        sxx += u * u;
+        syy += v * v;
+        sxy += u * v;
     }
-    if cnt < 16 || xx <= 1e-30 || yy <= 1e-30 {
+    let cov = sxy - sx * sy / cnt;
+    let vx = sxx - sx * sx / cnt;
+    let vy = syy - sy * sy / cnt;
+    if vx <= 1e-30 || vy <= 1e-30 {
         return 0.0;
     }
-    xy / (xx * yy).sqrt()
+    cov / (vx * vy).sqrt()
 }
 
 #[test]
@@ -2611,7 +2710,7 @@ fn material_derivative_conservation_and_structural_causal_restriction() {
             st_l = st_l
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            ((st_l >> 33) as f64 / (1u64 << 31) as f64) - 1.0
+            2.0 * ((st_l >> 33) as f64 / (1u64 << 31) as f64) - 1.0
         })
         .collect();
     let delays = [0i32, 4, 7, 3, 6, 5]; // delay of node i relative to driver H (index 0 uses offset)
@@ -2671,6 +2770,21 @@ fn material_derivative_conservation_and_structural_causal_restriction() {
     let recall_pass = tp_pass as f64 / 5.0;
     let precision_pass = tp_pass as f64 / passive_claims.len() as f64;
     let false_att_pass = fp_pass as f64 / (30.0 - 5.0); // fraction of 25 true non-edges falsely claimed
+                                                        // Independent-source negative control: two uncorrelated zero-mean noise series score well below edge threshold 0.6:
+    let mut st_ind = 987654321u64;
+    let independent: Vec<f64> = (0..n_t)
+        .map(|_| {
+            st_ind = st_ind
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            2.0 * ((st_ind >> 33) as f64 / (1u64 << 31) as f64) - 1.0
+        })
+        .collect();
+    let mut max_indep_coh = 0.0f64;
+    for tau in 1..=12 {
+        max_indep_coh = max_indep_coh.max(real_corr(&series[0], &independent, tau).abs());
+    }
+    assert!(max_indep_coh < 0.1, "independent sources stay below edge threshold after centering: max |corr| {max_indep_coh:.4}");
     assert!(passive_scored_pairs == 30 && tp_pass == 5 && recall_pass > 0.99 && fp_pass > 0 && precision_pass < 0.5, "passive correlation on star graph with distinct sibling delays yields high recall but massive sibling false positives: TP={tp_pass} FP={fp_pass}");
     assert_eq!(
         passive_true_delays_ok, 5,
@@ -2709,6 +2823,11 @@ fn material_derivative_conservation_and_structural_causal_restriction() {
             }
         }
     }
+    let struct_tp = struct_claims
+        .iter()
+        .filter(|(u, v, _)| is_true(*u, *v))
+        .count();
+    let struct_fp = struct_claims.len() - struct_tp;
     assert_eq!(true_edges.len(), 5);
     assert_eq!(struct_claims.len(), 5);
     assert_eq!(
@@ -2730,7 +2849,10 @@ fn material_derivative_conservation_and_structural_causal_restriction() {
     assert!(!found_missing_ledger_has_edge, "incomplete structural upstream ledger omits true edge -> restriction recall drops to 4/5 (never claim graph completeness)");
 
     println!(
-        "WIND_CAUSAL {{\"evidence\":\"MEASURED\",\"true_edges\":5,\"true_non_edges\":25,\"passive_pairs_scored\":{passive_scored_pairs},\"passive_TP\":{tp_pass},\"passive_FP\":{fp_pass},\"passive_recall\":{recall_pass:.3},\"passive_precision\":{precision_pass:.3},\"passive_false_attribution_rate\":{false_att_pass:.3},\"passive_delay_err_ticks_on_true\":0,\"struct_pairs_scored\":{struct_scored_pairs},\"struct_TP\":5,\"struct_FP\":0,\"struct_recall\":1.0,\"struct_precision\":1.0,\"struct_false_attribution_rate\":0.0,\"propagation_delay_err_ticks\":{max_delay_err},\"incomplete_ledger_recall\":\"4/5 (HYPOTHESIZED graph completeness refuted)\"}}"
+        "WIND_CAUSAL {{\"evidence\":\"MEASURED\",\"true_edges\":5,\"true_non_edges\":25,\"passive_pairs_scored\":{passive_scored_pairs},\"passive_TP\":{tp_pass},\"passive_FP\":{fp_pass},\"passive_recall\":{recall_pass:.3},\"passive_precision\":{precision_pass:.3},\"passive_false_attribution_rate\":{false_att_pass:.3},\"passive_delay_err_ticks_on_true\":0,\"independent_max_abs_corr\":{max_indep_coh:.4},\"struct_pairs_scored\":{struct_scored_pairs},\"struct_TP\":{struct_tp},\"struct_FP\":{struct_fp},\"struct_recall\":{:.3},\"struct_precision\":{:.3},\"struct_false_attribution_rate\":{:.3},\"propagation_delay_err_ticks\":{max_delay_err},\"incomplete_ledger_recall\":\"4/5 (HYPOTHESIZED graph completeness refuted)\"}}",
+        struct_tp as f64 / 5.0,
+        struct_tp as f64 / struct_claims.len() as f64,
+        struct_fp as f64 / 25.0
     );
 }
 
@@ -2960,7 +3082,7 @@ fn eccentric_ketchup_shear_and_spiral_hypothesis_falsifiers() {
     );
 
     println!(
-        "WIND_HYP {{\"evidence\":\"MEASURED\",\"labels\":\"HYPOTHESIZED physical mechanisms; MEASURED on deterministic synthetic models only\",\"eccentric_net_over_path\":{ratio_orb:.5},\"linear_net_over_path\":{ratio_lin:.5},\"orbit_path_cells\":{path_orb:.3},\"orbit_net_chord_cells\":{net_orb:.3},\"rot_in_place_centroid_shift\":{pos_shift:.4e},\"linear_translation_centroid_shift\":{trans_shift:.4},\"rot_in_place_orientation_delta_rad\":{d_angle:.4},\"ketchup_first_release_tick\":{},\"ketchup_release_events\":{},\"ketchup_memoryless_mse\":{mse_mem:.4},\"ketchup_state_model_mse\":{mse_state:.3e},\"ketchup_release_variance\":{var_rel:.4},\"ketchup_mass_balance_err\":{:.2e},\"shear_crosslayer_corr_uniform_vs_sheared\":\"{corr_uniform:.4}/{corr_shear:.4}\",\"spiral_radial_crest_drift\":{:.4},\"spiral_azimuthal_velocity_est\":{ang_vel_est:.6},\"unresolved_external_cr_items\":\"N2, N4b, N4c, N6, 0.25-deg wobble and N1 untouched (not rerun)\"}}",
+        "WIND_HYP {{\"evidence\":\"MEASURED\",\"labels\":\"HYPOTHESIZED physical mechanisms; MEASURED on deterministic synthetic models only\",\"eccentric_net_over_path\":{ratio_orb:.5},\"linear_net_over_path\":{ratio_lin:.5},\"orbit_path_cells\":{path_orb:.3},\"orbit_net_chord_cells\":{net_orb:.3},\"rot_in_place_centroid_shift\":{pos_shift:.4e},\"linear_translation_centroid_shift\":{trans_shift:.4},\"rot_in_place_orientation_delta_rad\":{d_angle:.4},\"ketchup_first_release_tick\":{},\"ketchup_release_events\":{},\"ketchup_memoryless_mse\":{mse_mem:.4},\"ketchup_state_model_mse\":{mse_state:.3e},\"ketchup_release_variance\":{var_rel:.4},\"ketchup_mass_balance_err\":{:.2e},\"shear_crosslayer_corr_uniform_vs_sheared\":\"{corr_uniform:.4}/{corr_shear:.4}\",\"spiral_radial_crest_drift\":{:.4},\"spiral_azimuthal_velocity_est\":{ang_vel_est:.6},\"unresolved_external_validation_items\":\"Independent red-team motion-vector landmark tracking items (quarter-degree feature wobble, landmark-specific carry thresholds, and residual motion carry gaps) remain owned externally and were neither rerun nor modified\"}}",
         release_ticks[0], release_ticks.len(), (store_true - (sum_in - sum_rel)).abs(), rt_peak - r0_peak
     );
 }
