@@ -1,0 +1,615 @@
+{
+  "baseline_origin_main": "e552cc9479a2ce97c43f6c5ce09fd10917859373",
+  "measured_head": "e552cc9479a2ce97c43f6c5ce09fd10917859373",
+  "metric_definitions": {
+    "fresh_allocs": "count of GlobalAlloc::alloc calls (excludes realloc calls)",
+    "reallocs": "count of GlobalAlloc::realloc calls (counted separately)",
+    "fresh_alloc_bytes": "sum of layout.size() over alloc calls only (realloc buffer sizes reported separately)",
+    "peak_live_delta": "maximum live heap bytes during the window minus live heap bytes at window start, tracked from alloc/dealloc/realloc deltas on the measuring thread",
+    "operand_copy_bytes_derived": "CubeStats.operand_words * 8 (forward plus transposed u64 words written into BodyScratch per prepare doc), scratch write traffic rather than heap allocation"
+  },
+  "phase_index_legend": {
+    "0": "other plan prelude/post work outside continuation brackets",
+    "10": "continuation seed relations and plane setup before fixpoint",
+    "11": "semi-naive fixpoint rounds",
+    "12": "egress Self::decode of binary member PairAnswer planes to Vec<Vec<u32>>",
+    "20": "post-continuation distinct() outer Vec collect, store.keep, produced lane insertion",
+    "21": "self.out assignment and Report construction",
+    "30": "count-only consumption on live planes via PairAnswer::pairs() sum",
+    "31": "borrowed plane consumption via rows() bit-word scan plus 32x32 contains() probes"
+  },
+  "phase_instrumented_lines": {
+    "ATTR_SUM": [
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 80,
+        "fresh_allocs": 3390,
+        "reallocs": 29,
+        "fresh_alloc_bytes": 241541,
+        "peak_live_delta": 250964
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 160,
+        "fresh_allocs": 13030,
+        "reallocs": 33,
+        "fresh_alloc_bytes": 805069,
+        "peak_live_delta": 889756
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 80,
+        "fresh_allocs": 223,
+        "reallocs": 19,
+        "fresh_alloc_bytes": 63958,
+        "peak_live_delta": 57152
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 160,
+        "fresh_allocs": 303,
+        "reallocs": 21,
+        "fresh_alloc_bytes": 90934,
+        "peak_live_delta": 79008
+      }
+    ],
+    "ATTR_PHASE": [
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 80,
+        "phase": 0,
+        "fresh_allocs": 96,
+        "reallocs": 3,
+        "fresh_alloc_bytes": 11282,
+        "freed_bytes": 3200,
+        "peak_live_rel": 8486
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 80,
+        "phase": 10,
+        "fresh_allocs": 110,
+        "reallocs": 16,
+        "fresh_alloc_bytes": 29280,
+        "freed_bytes": 13002,
+        "peak_live_rel": 25598
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 80,
+        "phase": 11,
+        "fresh_allocs": 10,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 23312,
+        "freed_bytes": 6928,
+        "peak_live_rel": 23312
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 80,
+        "phase": 12,
+        "fresh_allocs": 3162,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 101216,
+        "freed_bytes": 0,
+        "peak_live_rel": 101216
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 80,
+        "phase": 20,
+        "fresh_allocs": 7,
+        "reallocs": 10,
+        "fresh_alloc_bytes": 76376,
+        "freed_bytes": 116160,
+        "peak_live_rel": 109016
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 80,
+        "phase": 21,
+        "fresh_allocs": 5,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 75,
+        "freed_bytes": 66004,
+        "peak_live_rel": 75
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 160,
+        "phase": 10,
+        "fresh_allocs": 190,
+        "reallocs": 18,
+        "fresh_alloc_bytes": 45288,
+        "freed_bytes": 26314,
+        "peak_live_rel": 36486
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 160,
+        "phase": 11,
+        "fresh_allocs": 10,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 30992,
+        "freed_bytes": 14608,
+        "peak_live_rel": 30992
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 160,
+        "phase": 12,
+        "fresh_allocs": 12722,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 407136,
+        "freed_bytes": 0,
+        "peak_live_rel": 407136
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 160,
+        "phase": 20,
+        "fresh_allocs": 7,
+        "reallocs": 12,
+        "fresh_alloc_bytes": 307008,
+        "freed_bytes": 465728,
+        "peak_live_rel": 437952
+      },
+      {
+        "tag": "cold_exec_no_external_download",
+        "n": 160,
+        "phase": 21,
+        "fresh_allocs": 101,
+        "reallocs": 3,
+        "fresh_alloc_bytes": 14645,
+        "freed_bytes": 150812,
+        "peak_live_rel": 75
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 80,
+        "phase": 10,
+        "fresh_allocs": 111,
+        "reallocs": 16,
+        "fresh_alloc_bytes": 29281,
+        "freed_bytes": 13003,
+        "peak_live_rel": 25598
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 80,
+        "phase": 11,
+        "fresh_allocs": 10,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 23312,
+        "freed_bytes": 6928,
+        "peak_live_rel": 23312
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 80,
+        "phase": 20,
+        "fresh_allocs": 1,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 8,
+        "freed_bytes": 0,
+        "peak_live_rel": 8
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 80,
+        "phase": 21,
+        "fresh_allocs": 101,
+        "reallocs": 3,
+        "fresh_alloc_bytes": 11357,
+        "freed_bytes": 43524,
+        "peak_live_rel": 75
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 160,
+        "phase": 10,
+        "fresh_allocs": 191,
+        "reallocs": 18,
+        "fresh_alloc_bytes": 45289,
+        "freed_bytes": 26315,
+        "peak_live_rel": 36486
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 160,
+        "phase": 11,
+        "fresh_allocs": 10,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 30992,
+        "freed_bytes": 14608,
+        "peak_live_rel": 30992
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 160,
+        "phase": 20,
+        "fresh_allocs": 1,
+        "reallocs": 0,
+        "fresh_alloc_bytes": 8,
+        "freed_bytes": 0,
+        "peak_live_rel": 8
+      },
+      {
+        "tag": "ablated_decode_exec",
+        "n": 160,
+        "phase": 21,
+        "fresh_allocs": 101,
+        "reallocs": 3,
+        "fresh_alloc_bytes": 14645,
+        "freed_bytes": 47460,
+        "peak_live_rel": 75
+      }
+    ],
+    "ATTR_DL": [
+      {
+        "n": 80,
+        "rows": 3160,
+        "fresh_allocs": 3161,
+        "reallocs": 0,
+        "bytes": 101120,
+        "peak_live_delta": 101120,
+        "ms": 0.5988
+      },
+      {
+        "n": 160,
+        "rows": 12720,
+        "fresh_allocs": 12721,
+        "reallocs": 0,
+        "bytes": 407040,
+        "peak_live_delta": 407040,
+        "ms": 2.6303
+      }
+    ],
+    "ATTR_DEMAND": [
+      {
+        "mode": "demand_excludes_r",
+        "n": 80,
+        "exec_allocs": 3390,
+        "exec_bytes": 241541,
+        "relation_r_rows": 3160,
+        "continued": [
+          "r"
+        ]
+      },
+      {
+        "mode": "demand_excludes_r",
+        "n": 160,
+        "exec_allocs": 13030,
+        "exec_bytes": 805069,
+        "relation_r_rows": 12720,
+        "continued": [
+          "r"
+        ]
+      }
+    ],
+    "ATTR_WARM": [
+      {
+        "n": 80,
+        "iter": 0,
+        "fresh_allocs": 3390,
+        "reallocs": 29,
+        "bytes": 241541,
+        "peak_live_delta": 250964,
+        "ms": 7.2345,
+        "op_words": 50560,
+        "op_prepared": 79
+      },
+      {
+        "n": 80,
+        "iter": 1,
+        "fresh_allocs": 3390,
+        "reallocs": 29,
+        "bytes": 241541,
+        "peak_live_delta": 250548,
+        "ms": 7.3528,
+        "op_words": 50560,
+        "op_prepared": 79
+      },
+      {
+        "n": 80,
+        "iter": 2,
+        "fresh_allocs": 3390,
+        "reallocs": 29,
+        "bytes": 241541,
+        "peak_live_delta": 250548,
+        "ms": 7.291,
+        "op_words": 50560,
+        "op_prepared": 79
+      },
+      {
+        "n": 80,
+        "iter": 3,
+        "fresh_allocs": 3390,
+        "reallocs": 29,
+        "bytes": 241541,
+        "peak_live_delta": 250548,
+        "ms": 7.2839,
+        "op_words": 50560,
+        "op_prepared": 79
+      },
+      {
+        "n": 80,
+        "iter": 4,
+        "fresh_allocs": 3390,
+        "reallocs": 29,
+        "bytes": 241541,
+        "peak_live_delta": 250548,
+        "ms": 7.268,
+        "op_words": 50560,
+        "op_prepared": 79
+      },
+      {
+        "n": 160,
+        "iter": 0,
+        "fresh_allocs": 13030,
+        "reallocs": 33,
+        "bytes": 805069,
+        "peak_live_delta": 889756,
+        "ms": 28.2504,
+        "op_words": 203520,
+        "op_prepared": 159
+      },
+      {
+        "n": 160,
+        "iter": 1,
+        "fresh_allocs": 13030,
+        "reallocs": 33,
+        "bytes": 805069,
+        "peak_live_delta": 889340,
+        "ms": 28.8014,
+        "op_words": 203520,
+        "op_prepared": 159
+      },
+      {
+        "n": 160,
+        "iter": 2,
+        "fresh_allocs": 13030,
+        "reallocs": 33,
+        "bytes": 805069,
+        "peak_live_delta": 889340,
+        "ms": 28.5316,
+        "op_words": 203520,
+        "op_prepared": 159
+      },
+      {
+        "n": 160,
+        "iter": 3,
+        "fresh_allocs": 13030,
+        "reallocs": 33,
+        "bytes": 805069,
+        "peak_live_delta": 889340,
+        "ms": 28.6975,
+        "op_words": 203520,
+        "op_prepared": 159
+      },
+      {
+        "n": 160,
+        "iter": 4,
+        "fresh_allocs": 13030,
+        "reallocs": 33,
+        "bytes": 805069,
+        "peak_live_delta": 889340,
+        "ms": 28.3678,
+        "op_words": 203520,
+        "op_prepared": 159
+      }
+    ],
+    "ATTR_RUN": [
+      {
+        "mode": "cold_full",
+        "n": 80,
+        "ms": 7.7068,
+        "rounds": 79,
+        "cont": [
+          "r"
+        ],
+        "op_prepared": 79,
+        "op_words": 50560,
+        "relations_added": 2,
+        "rows_materialized": 79
+      },
+      {
+        "mode": "cold_full",
+        "n": 160,
+        "ms": 28.0612,
+        "rounds": 159,
+        "cont": [
+          "r"
+        ],
+        "op_prepared": 159,
+        "op_words": 203520,
+        "relations_added": 2,
+        "rows_materialized": 159
+      },
+      {
+        "n": 80,
+        "ms": 5.9539,
+        "rounds": 79,
+        "op_prepared": 79,
+        "op_words": 50560
+      },
+      {
+        "n": 160,
+        "ms": 22.6491,
+        "rounds": 159,
+        "op_prepared": 159,
+        "op_words": 203520
+      }
+    ]
+  },
+  "public_boundary_lines": [
+    {
+      "boundary": "exec_then_download",
+      "n": 80,
+      "rows": 3160,
+      "exec_fresh_allocs": 3390,
+      "exec_reallocs": 29,
+      "exec_fresh_bytes": 241541,
+      "exec_peak_live_delta": 250964,
+      "exec_ms": 7.2006,
+      "download_fresh_allocs": 3161,
+      "download_reallocs": 0,
+      "download_fresh_bytes": 101120,
+      "download_peak_live_delta": 101120,
+      "download_ms": 0.2707,
+      "operands_prepared": 79,
+      "operand_words": 50560
+    },
+    {
+      "boundary": "demand_excludes_continued_head",
+      "n": 80,
+      "exec_fresh_allocs": 3390,
+      "exec_fresh_bytes": 241541,
+      "materialized_r_rows": 3160
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 80,
+      "iter": 0,
+      "fresh_allocs": 3390,
+      "reallocs": 29,
+      "fresh_bytes": 241541,
+      "peak_live_delta": 250964,
+      "ms": 6.8231,
+      "rounds": 79,
+      "operand_words": 50560
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 80,
+      "iter": 1,
+      "fresh_allocs": 3390,
+      "reallocs": 29,
+      "fresh_bytes": 241541,
+      "peak_live_delta": 250548,
+      "ms": 6.84,
+      "rounds": 79,
+      "operand_words": 50560
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 80,
+      "iter": 2,
+      "fresh_allocs": 3390,
+      "reallocs": 29,
+      "fresh_bytes": 241541,
+      "peak_live_delta": 250548,
+      "ms": 6.7136,
+      "rounds": 79,
+      "operand_words": 50560
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 80,
+      "iter": 3,
+      "fresh_allocs": 3390,
+      "reallocs": 29,
+      "fresh_bytes": 241541,
+      "peak_live_delta": 250548,
+      "ms": 6.7268,
+      "rounds": 79,
+      "operand_words": 50560
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 80,
+      "iter": 4,
+      "fresh_allocs": 3390,
+      "reallocs": 29,
+      "fresh_bytes": 241541,
+      "peak_live_delta": 250548,
+      "ms": 6.7339,
+      "rounds": 79,
+      "operand_words": 50560
+    },
+    {
+      "boundary": "exec_then_download",
+      "n": 160,
+      "rows": 12720,
+      "exec_fresh_allocs": 13030,
+      "exec_reallocs": 33,
+      "exec_fresh_bytes": 805069,
+      "exec_peak_live_delta": 889756,
+      "exec_ms": 26.325,
+      "download_fresh_allocs": 12721,
+      "download_reallocs": 0,
+      "download_fresh_bytes": 407040,
+      "download_peak_live_delta": 407040,
+      "download_ms": 1.2565,
+      "operands_prepared": 159,
+      "operand_words": 203520
+    },
+    {
+      "boundary": "demand_excludes_continued_head",
+      "n": 160,
+      "exec_fresh_allocs": 13030,
+      "exec_fresh_bytes": 805069,
+      "materialized_r_rows": 12720
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 160,
+      "iter": 0,
+      "fresh_allocs": 13030,
+      "reallocs": 33,
+      "fresh_bytes": 805069,
+      "peak_live_delta": 889756,
+      "ms": 26.7885,
+      "rounds": 159,
+      "operand_words": 203520
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 160,
+      "iter": 1,
+      "fresh_allocs": 13030,
+      "reallocs": 33,
+      "fresh_bytes": 805069,
+      "peak_live_delta": 889340,
+      "ms": 27.0594,
+      "rounds": 159,
+      "operand_words": 203520
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 160,
+      "iter": 2,
+      "fresh_allocs": 13030,
+      "reallocs": 33,
+      "fresh_bytes": 805069,
+      "peak_live_delta": 889340,
+      "ms": 26.7141,
+      "rounds": 159,
+      "operand_words": 203520
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 160,
+      "iter": 3,
+      "fresh_allocs": 13030,
+      "reallocs": 33,
+      "fresh_bytes": 805069,
+      "peak_live_delta": 889340,
+      "ms": 26.47,
+      "rounds": 159,
+      "operand_words": 203520
+    },
+    {
+      "boundary": "warm_execute_plan",
+      "n": 160,
+      "iter": 4,
+      "fresh_allocs": 13030,
+      "reallocs": 33,
+      "fresh_bytes": 805069,
+      "peak_live_delta": 889340,
+      "ms": 27.9809,
+      "rounds": 159,
+      "operand_words": 203520
+    }
+  ]
+}
