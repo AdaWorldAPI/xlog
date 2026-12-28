@@ -1,0 +1,135 @@
+{
+  "base_pins": {
+    "lance_graph_main": "f7ee3858deaaebf5d3469ed88ac62f830d009974",
+    "ndarray_locked": "a25a1744c6da2e43e3da5b521d8a5c2e56e5031c",
+    "xlog_main": "9515c17f5c1c6e6a0b8de39df29ced7e0299257d"
+  },
+  "carrier_pass_py_sha256": "f2d84fc0212c22d2d333b02a9e76c2b32a6ab9c59f6cf2fa90134812dd567bc1",
+  "invariants": [
+    "run_pass and carrier_pass.py unmodified (black-box call only).",
+    "run_pass CARRIERS restored exactly after scoped overlay (lock-guarded try/finally).",
+    "sem -> phys -> econ precedence intact; semantic refusals never rescued by economics.",
+    "presence_native=True only for pure presence popcount / CountSet under true set semantics, never SumI32/CountGt.",
+    "resident_presence participation charges 0 extra physical carrier bytes; BodyScratch transpose and gathered rows charged as temporary execution traffic, not resident carrier bytes.",
+    "map/frame epoch validated per candidate before fold admission; advance_codes source revision bump refuses stale frame even when coordinates and positions are unchanged.",
+    "Default cost evidence kind is model_estimate_not_measured_runtime; measured_runtime requires pinned CPU/occupancy/N/batch/commit metadata."
+  ],
+  "scenarios": {
+    "advance_codes_stale_source_refused_while_positions_unchanged": {
+      "admitted_indices_in_rank_order": [
+        1
+      ],
+      "mixed_cost_evidence": false,
+      "per_candidate": [
+        {
+          "admitted": false,
+          "carrier_key": "presence.popcount_1d",
+          "companion_refusals": [
+            "STALE_FRAME_EPOCH"
+          ],
+          "cost_basis": "model",
+          "cost_kind": "model_estimate_not_measured_runtime",
+          "marginal_resident_bytes": 0,
+          "presence_native": true,
+          "ranking_cost": 3.56,
+          "run_pass_admitted": true,
+          "typed_refusal_reason": null
+        },
+        {
+          "admitted": true,
+          "carrier_key": "presence.popcount_1d",
+          "companion_refusals": [],
+          "cost_basis": "model",
+          "cost_kind": "model_estimate_not_measured_runtime",
+          "marginal_resident_bytes": 0,
+          "presence_native": true,
+          "ranking_cost": 3.56,
+          "run_pass_admitted": true,
+          "typed_refusal_reason": null
+        }
+      ],
+      "winner_carrier_key": "presence.popcount_1d"
+    },
+    "physical_paths_ranked": {
+      "admitted_indices_in_rank_order": [
+        1,
+        0,
+        2
+      ],
+      "mixed_cost_evidence": false,
+      "per_candidate": [
+        {
+          "admitted": true,
+          "carrier_key": "ndarray.sel_fold_i32",
+          "companion_refusals": [],
+          "cost_basis": "model",
+          "cost_kind": "model_estimate_not_measured_runtime",
+          "marginal_resident_bytes": 0,
+          "presence_native": false,
+          "ranking_cost": 7.56,
+          "run_pass_admitted": true,
+          "typed_refusal_reason": null
+        },
+        {
+          "admitted": true,
+          "carrier_key": "presence.popcount_1d",
+          "companion_refusals": [],
+          "cost_basis": "model",
+          "cost_kind": "model_estimate_not_measured_runtime",
+          "marginal_resident_bytes": 0,
+          "presence_native": true,
+          "ranking_cost": 3.56,
+          "run_pass_admitted": true,
+          "typed_refusal_reason": null
+        },
+        {
+          "admitted": true,
+          "carrier_key": "ndarray.gather_rows_f32",
+          "companion_refusals": [],
+          "cost_basis": "model",
+          "cost_kind": "model_estimate_not_measured_runtime",
+          "marginal_resident_bytes": 4000,
+          "presence_native": false,
+          "ranking_cost": 88.56,
+          "run_pass_admitted": true,
+          "typed_refusal_reason": null
+        }
+      ],
+      "winner_carrier_key": "presence.popcount_1d"
+    },
+    "semantic_refusal_never_rescued_by_cost": {
+      "admitted_indices_in_rank_order": [
+        1
+      ],
+      "mixed_cost_evidence": false,
+      "per_candidate": [
+        {
+          "admitted": false,
+          "carrier_key": "bf16_limb",
+          "companion_refusals": [],
+          "cost_basis": "model",
+          "cost_kind": "model_estimate_not_measured_runtime",
+          "marginal_resident_bytes": 2000,
+          "presence_native": false,
+          "ranking_cost": 46.56,
+          "run_pass_admitted": false,
+          "typed_refusal_reason": "SEMANTIC_REFUSAL:EXACT_DOMAIN_ON_APPROXIMATE_CARRIER"
+        },
+        {
+          "admitted": true,
+          "carrier_key": "presence.popcount_1d",
+          "companion_refusals": [],
+          "cost_basis": "model",
+          "cost_kind": "model_estimate_not_measured_runtime",
+          "marginal_resident_bytes": 0,
+          "presence_native": true,
+          "ranking_cost": 3.56,
+          "run_pass_admitted": true,
+          "typed_refusal_reason": null
+        }
+      ],
+      "winner_carrier_key": "presence.popcount_1d"
+    }
+  },
+  "schema": "helix-ir/companion-ranking-v1"
+}
