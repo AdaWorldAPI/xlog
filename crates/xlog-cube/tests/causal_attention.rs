@@ -191,6 +191,21 @@ fn evaluate(
     obs_idx: usize,
     borrowed_ctx_epoch: u64,
 ) -> Result<Outcome, EvalError> {
+    evaluate_with_support(sub, obs, authz, obs_idx, borrowed_ctx_epoch, None)
+}
+
+/// Same evaluation entry point with an explicit external causal-support input.
+/// When `causal_support` is `Some(mask)`, the causal stage consumes that mask
+/// directly (e.g. derived from production Magic Sets rows) instead of running
+/// local graph ancestry traversal.
+fn evaluate_with_support(
+    sub: &Substrate,
+    obs: &ObserverPolicy,
+    authz: &Authz,
+    obs_idx: usize,
+    borrowed_ctx_epoch: u64,
+    causal_support: Option<Mask>,
+) -> Result<Outcome, EvalError> {
     // Semantic epoch check before reading context meanings (a position-identical
     // context vector after a meaning epoch bump still invalidates old handles).
     if borrowed_ctx_epoch != obs.context_epoch {
@@ -217,7 +232,11 @@ fn evaluate(
             if sub.is_public_view & bit != 0 || sub.vis_tag[p] == obs.vis_domain {
                 visible |= bit;
             }
-            if origin_set_of(sub, p) & obs.active_causes != 0 {
+            let causally_supported = match causal_support {
+                Some(support_mask) => support_mask & bit != 0,
+                None => origin_set_of(sub, p) & obs.active_causes != 0,
+            };
+            if causally_supported {
                 causal |= bit;
             }
             if sub.view_tag[p] == obs.selected_tag {
@@ -1214,18 +1233,18 @@ fn magic_sets_restrict_causal_support_before_numerical_attention() {
     );
     assert!(magic_support.iter().all(|r| r[0] == 1));
 
-    // Convert production Magic Sets rows into a causal participant mask (node id
-    // minus 1). For observer active root 0, causal gate equals that support plus
-    // the root's own self-origin position.
-    let magic_support_mask: Mask = magic_support
-        .iter()
-        .fold(0u64, |acc, r| acc | (1u64 << (r[1] - 1)));
+    // Convert production Magic Sets rows (both bound root column and free
+    // target column) into the causal support mask handed to scoring. The
+    // independent traversal below is ONLY an oracle comparison.
+    let magic_support_mask: Mask = magic_support.iter().fold(0u64, |acc, r| {
+        acc | (1u64 << (r[1] - 1)) | (1u64 << (r[0] - 1))
+    });
     let mut obs = base_observers()[0].clone();
     obs.active_causes = 0b0001; // only origin root 0
     let expected_causal: Mask = (0..P)
         .filter(|p| origin_set_of(&sub, *p) & 1 != 0)
         .fold(0u64, |acc, p| acc | (1u64 << p));
-    assert_eq!(magic_support_mask | 1u64, expected_causal);
+    assert_eq!(magic_support_mask, expected_causal);
 
     let mut authz = base_authz();
     authz.scope_grants[0] = 0b1111;
@@ -1236,9 +1255,16 @@ fn magic_sets_restrict_causal_support_before_numerical_attention() {
         for cred in 0..3u8 {
             obs.selected_tag = tag;
             obs.credential_tag = cred;
-            let n = evaluate(&sub, &obs, &authz, 0, obs.context_epoch)
-                .unwrap()
-                .count;
+            let n = evaluate_with_support(
+                &sub,
+                &obs,
+                &authz,
+                0,
+                obs.context_epoch,
+                Some(magic_support_mask),
+            )
+            .unwrap()
+            .count;
             if n > best_n {
                 best_n = n;
                 best_tags = (tag, cred);
@@ -1247,28 +1273,93 @@ fn magic_sets_restrict_causal_support_before_numerical_attention() {
     }
     obs.selected_tag = best_tags.0;
     obs.credential_tag = best_tags.1;
+
     reset_counters();
-    let out = evaluate(&sub, &obs, &authz, 0, obs.context_epoch).unwrap();
+    let out = evaluate_with_support(
+        &sub,
+        &obs,
+        &authz,
+        0,
+        obs.context_epoch,
+        Some(magic_support_mask),
+    )
+    .unwrap();
+    let (_, _, score_calls, scored_mask) = counters();
     assert!(
         out.count >= 2,
-        "magic-restricted scoring covers multiple items, got {}",
+        "magic-fed scoring covers multiple items, got {}",
         out.count
     );
-    let (_, _, score_calls, scored_mask) = counters();
-    assert_matches_oracle(&sub, &obs, &authz, 0, &out);
-    assert_eq!(out.causal, expected_causal);
     assert_eq!(
-        scored_mask & !expected_causal,
+        out.causal, magic_support_mask,
+        "causal stage consumed supplied mask"
+    );
+    assert_eq!(
+        scored_mask & !magic_support_mask,
         0,
-        "no scoring outside causal support"
+        "no scoring outside supplied support"
     );
     assert_eq!(score_calls, u64::from(out.count));
+    // Oracle parity of the production-Magic-Sets-fed result.
+    assert_matches_oracle(&sub, &obs, &authz, 0, &out);
+    // Cross-path parity: supplying Magic Sets support yields the exact answer
+    // of full graph-traversal eligibility for the same policy.
+    let graph_path = evaluate(&sub, &obs, &authz, 0, obs.context_epoch).unwrap();
+    assert_eq!(out.participating, graph_path.participating);
+    assert_eq!(out.weights, graph_path.weights);
+    assert_eq!(out.effect, graph_path.effect);
+
+    // Negative control (proves handoff is load-bearing, not ignored): drop the
+    // first materialized Magic Sets row from the support input and re-evaluate.
+    // Scoring MUST drop that coordinate and renormalize weights.
+    let dropped_row = &magic_support[0];
+    let dropped_pos = usize::try_from(dropped_row[1] - 1).unwrap();
+    let narrowed_rows = &magic_support[1..];
+    let narrowed_mask: Mask = narrowed_rows.iter().fold(0u64, |acc, r| {
+        acc | (1u64 << (r[1] - 1)) | (1u64 << (r[0] - 1))
+    });
+    assert_ne!(
+        narrowed_mask, magic_support_mask,
+        "truncated support input differs"
+    );
+    reset_counters();
+    let narrowed = evaluate_with_support(
+        &sub,
+        &obs,
+        &authz,
+        0,
+        obs.context_epoch,
+        Some(narrowed_mask),
+    )
+    .unwrap();
+    let (_, _, narrowed_calls, narrowed_scored) = counters();
+    assert_eq!(
+        narrowed.causal,
+        magic_support_mask & narrowed_mask,
+        "causal stage tracks dropped row"
+    );
+    assert_eq!(narrowed_scored & !narrowed_mask, 0);
+    assert_eq!(narrowed_calls, u64::from(narrowed.count));
+    if out.participating >> dropped_pos & 1 == 1 {
+        assert_eq!(
+            narrowed.participating,
+            out.participating & !(1u64 << dropped_pos)
+        );
+        assert!(narrowed.count < out.count);
+        assert_ne!(
+            narrowed.weights, out.weights,
+            "weights renormalize over reduced support"
+        );
+    } else {
+        assert_eq!(narrowed.participating, out.participating);
+    }
 
     println!(
-        r#"ATTN_MAGIC {{"plain_support_rows":{},"magic_support_rows":{},"query_answer_rows":{},"scored_positions":{}}}"#,
+        r#"ATTN_MAGIC {{"plain_support_rows":{},"magic_support_rows":{},"query_answer_rows":{},"scored_positions":{},"narrowed_scored_positions":{}}}"#,
         plain_support.len(),
         magic_support.len(),
         norm_rows(&magic_ex, "__xlog_query_0").len(),
-        score_calls
+        score_calls,
+        narrowed_calls
     );
 }
