@@ -133,6 +133,9 @@
 //! reading it runs (the `ground` module), so it never becomes a relation with
 //! a made-up column. A recursive SCC with a zero-column member is refused.
 //!
+//! Which sources an answer rests on is asked with
+//! [`CubeExecutor::with_sources`] (the `sources` module).
+//!
 //! Every other body is refused and recorded in [`Report::refused`] with its
 //! reason. A refused rule refuses its whole SCC: a head is never handed back
 //! with only some of its rules applied.
@@ -157,6 +160,7 @@ use xlog_logic::{ArithmeticValue, MagicSetReport, MagicSetRewrite, MagicSetStatu
 
 use ground::Grounded;
 use negation::{Negated, NegatedCache, Without};
+pub use sources::{Ledger, SourceQuery, Sources, SourcesRefusal};
 pub use values::ValueRefusal;
 use values::{Order, Test, Typed, Values};
 
@@ -167,6 +171,7 @@ mod ground;
 mod lanes;
 mod negation;
 mod sets;
+mod sources;
 mod values;
 
 use lanes::{Labels, Lane, WideId};
