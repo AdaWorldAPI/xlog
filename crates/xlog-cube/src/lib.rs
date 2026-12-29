@@ -133,6 +133,9 @@
 //! reading it runs (the `ground` module), so it never becomes a relation with
 //! a made-up column. A recursive SCC with a zero-column member is refused.
 //!
+//! Which sources an answer rests on is asked with
+//! [`CubeExecutor::with_sources`] (the `sources` module).
+//!
 //! Every other body is refused and recorded in [`Report::refused`] with its
 //! reason. A refused rule refuses its whole SCC: a head is never handed back
 //! with only some of its rules applied.
@@ -157,6 +160,7 @@ use xlog_logic::{ArithmeticValue, MagicSetReport, MagicSetRewrite, MagicSetStatu
 
 use ground::Grounded;
 use negation::{Negated, NegatedCache, Without};
+pub use sources::{Ledger, SourceQuery, Sources, SourcesRefusal};
 pub use values::ValueRefusal;
 use values::{Order, Test, Typed, Values};
 
@@ -167,6 +171,7 @@ mod ground;
 mod lanes;
 mod negation;
 mod sets;
+mod sources;
 mod values;
 
 use lanes::{Labels, Lane, WideId};
@@ -451,6 +456,17 @@ struct Given {
     typed: Option<Typed>,
 }
 
+impl Given {
+    /// The rows put, for a relation that has columns.
+    fn rows(&self) -> Option<Vec<Vec<u32>>> {
+        Some(match (&self.set, &self.wide) {
+            (Some(ids), _) => ids.iter().map(|&i| vec![i]).collect(),
+            (None, Some((_, rows))) => rows.to_vec(),
+            (None, None) => pairs_to_rows(self.pairs.as_ref()?),
+        })
+    }
+}
+
 /// A relation the host put nothing for.
 static NOT_GIVEN: Given = Given {
     pairs: None,
@@ -635,7 +651,60 @@ impl Recipe {
     }
 }
 
+/// The relations a [`Store`] holds, as the plan lowered them: the fields of
+/// the same names there.
+struct Shape {
+    arity: Lane<RelId, usize>,
+    columns: Lane<Label, usize>,
+    wide: Lane<Label, usize>,
+    joined: Labels,
+}
+
 impl Store {
+    /// A cube over the map of `ids`, holding the pair relations `rels` in
+    /// order.
+    fn over(
+        mut ids: Vec<u64>,
+        rels: &[&[(u32, u32)]],
+        shape: Shape,
+        read: Values,
+    ) -> Result<Self, PlanRefusal> {
+        ids.sort_unstable();
+        ids.dedup();
+        let map = LocalMap::prepare(Width::W256, &ids).map_err(|_| PlanRefusal::Domain)?;
+        let mut table = MapTable::new(1, 1);
+        table.advance(1, 1, vec![(TILE, Some(map))]);
+        let cube = Cube::new(&table, &table.seal(), TILE, rels).map_err(PlanRefusal::Cube)?;
+        Ok(Self {
+            cube,
+            table,
+            recipes: Lane::default(),
+            binary: Lane::default(),
+            deferred: Lane::default(),
+            resident: Lane::default(),
+            resident_rows: Lane::default(),
+            resident_cube_ids: Lane::default(),
+            exprs: Lane::default(),
+            arity: shape.arity,
+            truths: Lane::default(),
+            columns: shape.columns,
+            wide: shape.wide,
+            joined: shape.joined,
+            by_row: Lane::default(),
+            singletons: Lane::default(),
+            lowest: Default::default(),
+            ordered: [None; values::TYPES],
+            compared: read.named(),
+            read,
+            filters: Conjuncts::default(),
+            order_types: Vec::new(),
+            nothing: None,
+            negated: NegatedCache::default(),
+            values: Lane::default(),
+            universe: None,
+        })
+    }
+
     /// Add binary rows as a cube relation; `None` for rows of another arity.
     fn add(&mut self, rows: &[&[u32]]) -> Result<Option<u32>, CubeRefusal> {
         let Some(pairs) = binary(rows) else {
@@ -1301,6 +1370,43 @@ impl CubeExecutor {
         rules.filter_map(|r| self.vocab.index_of(&r.head)).collect()
     }
 
+    /// The plan records no arity for a head nobody declares or reads; its
+    /// rules' bodies have it. Adds the ones `columns` does not have.
+    fn head_widths(&self, plan: &ExecutionPlan, columns: &mut Lane<Label, usize>) {
+        for rule in plan.rules_by_scc.iter().flatten() {
+            let Some(l) = self.vocab.index_of(&rule.head) else {
+                continue;
+            };
+            if !columns.has(l) {
+                let known = |rel: RelId| plan.rel_arities.get(&rel).copied();
+                if let Some(k) = ground::width(&rule.body, &known) {
+                    columns.put(l, k);
+                }
+            }
+        }
+    }
+
+    /// Hold in `store` what the comparisons of `plan`'s rules read.
+    fn compare_as(&self, store: &mut Store, plan: &ExecutionPlan) -> Result<(), PlanRefusal> {
+        let mut filters = Conjuncts::default();
+        for rule in plan.rules_by_scc.iter().flatten() {
+            filter_constants(&rule.body, &mut filters);
+        }
+        if !filters.orders.is_empty() {
+            let known = plan.rel_arities.keys().filter_map(|&rel| {
+                let name = self.registered.get(rel)?;
+                self.types_of(name)
+            });
+            for &t in known.flatten() {
+                if !store.order_types.contains(&t) {
+                    store.order_types.push(t);
+                }
+            }
+        }
+        store.filters = filters;
+        store.add_filters().map_err(PlanRefusal::Cube)
+    }
+
     pub fn relation(&self, name: &str) -> Option<Vec<Vec<u32>>> {
         if let Some(rows) = self.vocab.index_of(name).and_then(|l| self.out.get(l)) {
             return Some(rows.to_vec());
@@ -1389,7 +1495,7 @@ impl CubeExecutor {
             .chain(self.empty.iter().map(|l| (l, none)))
             .collect();
         let rels: Vec<&[(u32, u32)]> = base.iter().map(|(_, r)| *r).collect();
-        let mut ids: Vec<u64> = rels
+        let ids: Vec<u64> = rels
             .iter()
             .flat_map(|r| r.iter().flat_map(|&(a, b)| [u64::from(a), u64::from(b)]))
             .chain(host().flat_map(|(_, g)| g.set.iter().flatten().map(|&i| u64::from(i))))
@@ -1401,61 +1507,18 @@ impl CubeExecutor {
                     }),
             )
             .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        let map = LocalMap::prepare(Width::W256, &ids).map_err(|_| PlanRefusal::Domain)?;
-        let mut table = MapTable::new(1, 1);
-        table.advance(1, 1, vec![(TILE, Some(map))]);
-        let cube = Cube::new(&table, &table.seal(), TILE, &rels).map_err(PlanRefusal::Cube)?;
         let labelled = |least: usize| {
             let known = plan.rel_arities.iter().filter(move |&(_, &k)| k >= least);
             known.filter_map(|(rel, &k)| Some((*self.labels.get(*rel)?, k)))
         };
-        let mut store = Store {
-            cube,
-            table,
-            recipes: Lane::default(),
-            binary: Lane::default(),
-            deferred: Lane::default(),
-            resident: Lane::default(),
-            resident_rows: Lane::default(),
-            resident_cube_ids: Lane::default(),
-            exprs: Lane::default(),
+        let shape = Shape {
             arity: plan.rel_arities.iter().map(|(&rel, &k)| (rel, k)).collect(),
-            truths: Lane::default(),
             columns: labelled(0).collect(),
             wide: labelled(3).collect(),
             joined,
-            by_row: Lane::default(),
-            singletons: Lane::default(),
-            lowest: Default::default(),
-            ordered: [None; values::TYPES],
-            read: self.read.clone(),
-            compared: self.read.named(),
-            filters: Conjuncts::default(),
-            order_types: Vec::new(),
-            nothing: None,
-            negated: NegatedCache::default(),
-            values: Lane::default(),
-            universe: None,
         };
-        let mut filters = Conjuncts::default();
-        for rule in plan.rules_by_scc.iter().flatten() {
-            filter_constants(&rule.body, &mut filters);
-        }
-        if !filters.orders.is_empty() {
-            let known = plan.rel_arities.keys().filter_map(|&rel| {
-                let name = self.registered.get(rel)?;
-                self.types_of(name)
-            });
-            for &t in known.flatten() {
-                if !store.order_types.contains(&t) {
-                    store.order_types.push(t);
-                }
-            }
-        }
-        store.filters = filters;
-        store.add_filters().map_err(PlanRefusal::Cube)?;
+        let mut store = Store::over(ids, &rels, shape, self.read.clone())?;
+        self.compare_as(&mut store, plan)?;
         let mut reingested: Vec<(Label, String)> = Vec::new();
         // One-column relations: stored sets, and the expressions of the
         // heads routed so far (`store.exprs`).
@@ -1468,19 +1531,7 @@ impl CubeExecutor {
                 .map_err(PlanRefusal::Cube)?;
             store.exprs.put(l, SetExpr::Set(id));
         }
-        // The plan records no arity for a head nobody declares or reads; its
-        // rules' bodies have it.
-        for rule in plan.rules_by_scc.iter().flatten() {
-            let Some(l) = self.vocab.index_of(&rule.head) else {
-                continue;
-            };
-            if !store.columns.has(l) {
-                let known = |rel: RelId| plan.rel_arities.get(&rel).copied();
-                if let Some(k) = ground::width(&rule.body, &known) {
-                    store.columns.put(l, k);
-                }
-            }
-        }
+        self.head_widths(plan, &mut store.columns);
         // Zero-column relations: stated, or false when no rule derives them.
         // A derived one gets its truth when its component ran.
         for (l, _) in store.columns.iter().filter(|(_, &k)| k == 0) {
@@ -1554,15 +1605,7 @@ impl CubeExecutor {
             let put: Lane<Label, Vec<Vec<u32>>> = scc
                 .members
                 .iter()
-                .filter_map(|m| {
-                    let given = self.given(m);
-                    let rows = match (&given.set, &given.wide) {
-                        (Some(ids), _) => ids.iter().map(|&i| vec![i]).collect(),
-                        (None, Some((_, rows))) => rows.to_vec(),
-                        (None, None) => pairs_to_rows(given.pairs.as_ref()?).into_iter().collect(),
-                    };
-                    Some((m, rows))
-                })
+                .filter_map(|m| Some((m, self.given(m).rows()?)))
                 .collect();
             let mut resident_tried = Labels::default();
             let outcome = loop {
